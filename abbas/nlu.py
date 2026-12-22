@@ -205,6 +205,11 @@ def _duration_seconds(norm_text: str) -> tuple[float | None, str, str]:
             return seconds, unit, spoken
     match = DURATION_RE.search(norm_text)
     if not match:
+        # "نبهني بعد ساعة" - a bare unit means one of it
+        for token in norm_text.split():
+            unit = UNIT_NAME.get(token, "")
+            if unit:
+                return float(UNIT_FACTOR[unit]), unit, _spoken_duration(1.0, unit)
         return None, "", ""
     unit_token = match.group(2)
     unit = UNIT_NAME.get(unit_token, "")
