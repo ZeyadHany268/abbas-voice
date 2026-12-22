@@ -17,6 +17,7 @@ untrusted.
 from __future__ import annotations
 
 import json
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -66,26 +67,48 @@ SYSTEM_PROMPT = """أنت "عباس"، مساعد صوتي على لابتوب �
 """
 
 
-def _default_transport(url: str, payload: dict, headers: dict, timeout: float) -> dict:
+# "model is experiencing high demand" arrives as 503, and 429 means "slow
+# down". Both are worth one more try before telling the user the AI is down.
+RETRY_STATUS = {429, 500, 502, 503, 504}
+
+
+def _default_transport(
+    url: str,
+    payload: dict,
+    headers: dict,
+    timeout: float,
+    retries: int = 1,
+) -> dict:
     body = json.dumps(payload).encode("utf-8")
-    request = urllib.request.Request(url, data=body, method="POST")
-    request.add_header("Content-Type", "application/json")
-    for key, value in headers.items():
-        request.add_header(key, value)
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            raw = response.read().decode("utf-8", "replace")
-    except urllib.error.HTTPError as exc:  # 401, 404, 429 ...
-        detail = exc.read().decode("utf-8", "replace")[:300]
-        raise LLMError(f"HTTP {exc.code}: {detail}") from exc
-    except urllib.error.URLError as exc:
-        raise LLMError(f"مش قادر أوصل للسيرفر: {exc.reason}") from exc
-    except OSError as exc:
-        raise LLMError(f"مشكلة شبكة: {exc}") from exc
-    try:
-        return json.loads(raw)
-    except ValueError as exc:
-        raise LLMError("رد السيرفر مش JSON") from exc
+    last_error = ""
+    for attempt in range(retries + 1):
+        request = urllib.request.Request(url, data=body, method="POST")
+        request.add_header("Content-Type", "application/json")
+        for key, value in headers.items():
+            request.add_header(key, value)
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                raw = response.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as exc:  # 401, 404, 429 ...
+            detail = exc.read().decode("utf-8", "replace")[:300]
+            last_error = f"HTTP {exc.code}: {detail}"
+            if exc.code in RETRY_STATUS and attempt < retries:
+                time.sleep(1.2 * (attempt + 1))
+                continue
+            raise LLMError(last_error) from exc
+        except urllib.error.URLError as exc:
+            last_error = f"مش قادر أوصل للسيرفر: {exc.reason}"
+            if attempt < retries:
+                time.sleep(1.2 * (attempt + 1))
+                continue
+            raise LLMError(last_error) from exc
+        except OSError as exc:
+            raise LLMError(f"مشكلة شبكة: {exc}") from exc
+        try:
+            return json.loads(raw)
+        except ValueError as exc:
+            raise LLMError("رد السيرفر مش JSON") from exc
+    raise LLMError(last_error or "فشل الاتصال")
 
 
 class Provider:

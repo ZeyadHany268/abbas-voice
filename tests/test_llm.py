@@ -1,9 +1,11 @@
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from abbas import llm  # noqa: E402
 from abbas.config import Config, apply_llm_preset  # noqa: E402
 from abbas.llm import (  # noqa: E402
     LLMError,
@@ -125,3 +127,60 @@ class ProviderTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TransportRetryTests(unittest.TestCase):
+    def test_a_503_is_retried_once_then_gives_up(self):
+        import urllib.error
+
+        calls = {"n": 0}
+
+        def flaky(*args, **kwargs):
+            calls["n"] += 1
+            raise urllib.error.HTTPError("u", 503, "high demand", {}, None)
+
+        with mock.patch("urllib.request.urlopen", flaky), mock.patch("time.sleep", lambda s: None):
+            with self.assertRaises(llm.LLMError) as caught:
+                llm._default_transport("https://x", {}, {}, 5)
+        self.assertEqual(calls["n"], 2)
+        self.assertIn("503", str(caught.exception))
+
+    def test_a_503_that_recovers_is_not_an_error(self):
+        import urllib.error
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return b'{"ok": true}'
+
+        calls = {"n": 0}
+
+        def flaky(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise urllib.error.HTTPError("u", 503, "high demand", {}, None)
+            return Response()
+
+        with mock.patch("urllib.request.urlopen", flaky), mock.patch("time.sleep", lambda s: None):
+            data = llm._default_transport("https://x", {}, {}, 5)
+        self.assertEqual(data, {"ok": True})
+        self.assertEqual(calls["n"], 2)
+
+    def test_a_401_is_not_retried(self):
+        import urllib.error
+
+        calls = {"n": 0}
+
+        def bad(*args, **kwargs):
+            calls["n"] += 1
+            raise urllib.error.HTTPError("u", 401, "bad key", {}, None)
+
+        with mock.patch("urllib.request.urlopen", bad), mock.patch("time.sleep", lambda s: None):
+            with self.assertRaises(llm.LLMError):
+                llm._default_transport("https://x", {}, {}, 5)
+        self.assertEqual(calls["n"], 1)
