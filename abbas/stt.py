@@ -1,0 +1,79 @@
+"""Speech to text with faster-whisper.
+
+Whisper handles Egyptian Arabic well when it is told the language is Arabic and
+given an Arabic prompt, which is exactly what this wrapper does. The wake word
+uses a tiny model (fast, always listening); commands use a bigger one for
+accuracy.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+__all__ = ["Transcriber", "MODEL_SIZES"]
+
+MODEL_SIZES = ("tiny", "base", "small", "medium", "large-v3")
+
+
+@dataclass
+class Transcriber:
+    model_size: str = "small"
+    compute_type: str = "int8"
+    language: str = "ar"
+    beam_size: int = 5
+    initial_prompt: str = ""
+    device: str = "cpu"
+    log: object | None = None
+
+    def __post_init__(self) -> None:
+        self._model = None
+
+    @property
+    def loaded(self) -> bool:
+        return self._model is not None
+
+    def load(self) -> None:
+        if self._model is not None:
+            return
+        from faster_whisper import WhisperModel
+
+        if self.log is not None:
+            self.log.info("loading whisper model %s (%s)", self.model_size, self.compute_type)
+        try:
+            self._model = WhisperModel(
+                self.model_size,
+                device=self.device,
+                compute_type=self.compute_type,
+            )
+        except Exception as exc:
+            # int8 needs a reasonably modern CPU; old laptops fall back to float32
+            if self.compute_type == "float32":
+                raise
+            if self.log is not None:
+                self.log.warning("int8 مش شغال (%s)، هنستخدم float32", exc)
+            self.compute_type = "float32"
+            self._model = WhisperModel(
+                self.model_size,
+                device=self.device,
+                compute_type="float32",
+            )
+
+    def transcribe(self, audio: np.ndarray, language: str | None = None) -> str:
+        if audio is None or getattr(audio, "size", 0) == 0:
+            return ""
+        if audio.dtype != np.float32:
+            audio = audio.astype(np.float32)
+        if float(np.max(np.abs(audio))) < 1e-4:
+            return ""
+        self.load()
+        segments, _info = self._model.transcribe(
+            audio,
+            language=language or self.language,
+            beam_size=self.beam_size,
+            initial_prompt=self.initial_prompt or None,
+            condition_on_previous_text=False,
+            vad_filter=False,
+        )
+        return " ".join(segment.text.strip() for segment in segments).strip()

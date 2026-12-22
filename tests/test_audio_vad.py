@@ -1,0 +1,89 @@
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import numpy as np  # noqa: E402
+
+from abbas.audio import SAMPLE_RATE, EnergyVAD, VadConfig  # noqa: E402
+
+
+def frame(amplitude: float) -> np.ndarray:
+    samples = VadConfig().frame_samples
+    return np.full(samples, amplitude, dtype=np.float32)
+
+
+def warmup(vad: EnergyVAD, frames: int = 20, amplitude: float = 0.001) -> None:
+    """Let the VAD listen to a quiet room first, like it does at startup."""
+    for _ in range(frames):
+        vad.push(frame(amplitude))
+
+
+def noise_frame(amplitude: float, seed: int) -> np.ndarray:
+    samples = VadConfig().frame_samples
+    rng = np.random.default_rng(seed)
+    return (rng.standard_normal(samples) * amplitude).astype(np.float32)
+
+
+class VadTests(unittest.TestCase):
+    def test_quiet_room_is_silence(self):
+        vad = EnergyVAD()
+        states = [vad.push(frame(0.0)) for _ in range(20)]
+        self.assertTrue(all(state == "silence" for state in states))
+
+    def test_speech_is_detected_and_closed(self):
+        vad = EnergyVAD(VadConfig(silence_ms=150, min_speech_seconds=0.1))
+        warmup(vad)
+        states = []
+        for _ in range(6):
+            states.append(vad.push(noise_frame(0.2, 1)))
+        for _ in range(10):
+            states.append(vad.push(frame(0.0)))
+        self.assertIn("start", states)
+        self.assertIn("end", states)
+        self.assertIsNotNone(vad.utterance)
+        self.assertGreater(vad.utterance.size, SAMPLE_RATE * 0.05)
+
+    def test_short_blip_is_dropped(self):
+        vad = EnergyVAD(VadConfig(silence_ms=150, min_speech_seconds=5.0))
+        warmup(vad)
+        vad.push(noise_frame(0.2, 2))
+        vad.push(noise_frame(0.2, 3))
+        vad.push(noise_frame(0.2, 4))
+        states = [vad.push(frame(0.0)) for _ in range(10)]
+        self.assertIn("end", states)
+        self.assertIsNone(vad.utterance)
+
+    def test_loud_room_raises_the_threshold(self):
+        vad = EnergyVAD()
+        for index in range(40):
+            vad.push(noise_frame(0.05, index))
+        # a steady loud room must not look like somebody talking
+        self.assertFalse(vad.speaking)
+
+    def test_speech_over_a_loud_room_is_still_heard(self):
+        vad = EnergyVAD(VadConfig(silence_ms=150))
+        for index in range(20):
+            vad.push(noise_frame(0.02, index))
+        states = [vad.push(noise_frame(0.3, 100 + i)) for i in range(6)]
+        self.assertIn("start", states)
+
+    def test_max_length_forces_an_end(self):
+        vad = EnergyVAD(VadConfig(max_utterance_seconds=0.3, silence_ms=5000))
+        warmup(vad)
+        states = [vad.push(noise_frame(0.3, index)) for index in range(40)]
+        self.assertIn("end", states)
+
+    def test_reset_clears_state(self):
+        vad = EnergyVAD(VadConfig(silence_ms=60))
+        warmup(vad)
+        for _ in range(4):
+            vad.push(noise_frame(0.3, 9))
+        vad.reset()
+        self.assertFalse(vad.speaking)
+        self.assertIsNone(vad.utterance)
+
+
+if __name__ == "__main__":
+    unittest.main()

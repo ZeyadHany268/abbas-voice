@@ -1,0 +1,214 @@
+"""Microphone capture and voice activity detection.
+
+A small energy VAD, deliberately dependency-light: it tracks the room's noise
+floor and calls anything clearly louder than it "speech". That is enough to cut
+the stream into utterances, which is all the wake word and the command
+recogniser need. No cloud, no upload, nothing recorded to disk.
+"""
+
+from __future__ import annotations
+
+import queue
+import threading
+from dataclasses import dataclass
+
+import numpy as np
+
+__all__ = ["SAMPLE_RATE", "VadConfig", "EnergyVAD", "Microphone", "list_input_devices"]
+
+SAMPLE_RATE = 16000
+
+
+@dataclass
+class VadConfig:
+    frame_ms: int = 30
+    min_rms: float = 0.006
+    threshold_factor: float = 2.8
+    speech_start_frames: int = 3
+    silence_ms: int = 800
+    max_utterance_seconds: float = 15.0
+    min_speech_seconds: float = 0.25
+    noise_floor_alpha: float = 0.05
+    preroll_frames: int = 6
+    warmup_frames: int = 15  # ~450ms of listening to the room before trusting it
+
+    @property
+    def frame_samples(self) -> int:
+        return int(SAMPLE_RATE * self.frame_ms / 1000)
+
+
+class EnergyVAD:
+    """Frame-at-a-time voice activity detector.
+
+    ``push`` returns one of ``silence``, ``start``, ``speech`` or ``end``.
+    ``utterance`` holds the samples of the segment that just ended.
+    """
+
+    def __init__(self, config: VadConfig | None = None):
+        self.config = config or VadConfig()
+        self.reset()
+
+    def reset(self) -> None:
+        self._speaking = False
+        self._speech_frames = 0
+        self._silence_frames = 0
+        self._noise_floor = 0.0
+        self._frames: list[np.ndarray] = []
+        self._preroll: list[np.ndarray] = []
+        self._warmup = 0
+        self.utterance: np.ndarray | None = None
+
+    @property
+    def speaking(self) -> bool:
+        return self._speaking
+
+    def _threshold(self) -> float:
+        return max(self.config.min_rms, self._noise_floor * self.config.threshold_factor)
+
+    def push(self, frame: np.ndarray) -> str:
+        if frame.size == 0:
+            return "silence"
+        rms = float(np.sqrt(np.mean(np.square(frame, dtype=np.float64))))
+        loud = rms > self._threshold()
+        max_frames = int(self.config.max_utterance_seconds * 1000 / self.config.frame_ms)
+        silence_needed = int(self.config.silence_ms / self.config.frame_ms)
+
+        if not self._speaking:
+            alpha = self.config.noise_floor_alpha
+            if self._warmup < self.config.warmup_frames:
+                # learn the room before judging it: a steady loud room would
+                # otherwise look like speech on the very first frames
+                self._warmup += 1
+                self._noise_floor = (1 - alpha) * self._noise_floor + alpha * rms
+                return "silence"
+            self._noise_floor = (1 - alpha) * self._noise_floor + alpha * rms
+            self._preroll.append(frame)
+            if len(self._preroll) > self.config.preroll_frames:
+                self._preroll.pop(0)
+            if loud:
+                self._speech_frames += 1
+                if self._speech_frames >= self.config.speech_start_frames:
+                    self._speaking = True
+                    self._silence_frames = 0
+                    self._frames = list(self._preroll)
+                    self._preroll = []
+                    self.utterance = None
+                    return "start"
+            else:
+                self._speech_frames = 0
+            return "silence"
+
+        self._frames.append(frame)
+        if loud:
+            self._silence_frames = 0
+        else:
+            self._silence_frames += 1
+
+        if self._silence_frames >= silence_needed or len(self._frames) >= max_frames:
+            self.utterance = self._finish()
+            return "end"
+        return "speech"
+
+    def _finish(self) -> np.ndarray | None:
+        frames = self._frames
+        self._speaking = False
+        self._frames = []
+        self._speech_frames = 0
+        self._silence_frames = 0
+        if not frames:
+            return None
+        audio = np.concatenate(frames).astype(np.float32)
+        seconds = audio.size / SAMPLE_RATE
+        if seconds < self.config.min_speech_seconds:
+            return None
+        return audio
+
+
+class Microphone:
+    """Thin wrapper over sounddevice: frames in, utterances out."""
+
+    def __init__(self, vad_config: VadConfig | None = None, device=None, log=None):
+        self.vad = EnergyVAD(vad_config)
+        self.device = device
+        self.log = log
+        self._queue: queue.Queue = queue.Queue(maxsize=400)
+        self._stream = None
+        self._lock = threading.Lock()
+
+    # -- lifecycle -------------------------------------------------------
+    def open(self) -> None:
+        if self._stream is not None:
+            return
+        import sounddevice as sd
+
+        frame = self.vad.config.frame_samples
+        self._stream = sd.InputStream(
+            samplerate=SAMPLE_RATE,
+            blocksize=frame,
+            channels=1,
+            dtype="float32",
+            device=self.device,
+            callback=self._callback,
+        )
+        self._stream.start()
+
+    def _callback(self, indata, frames, time_info, status) -> None:  # noqa: ARG002
+        try:
+            self._queue.put_nowait(indata[:, 0].copy())
+        except queue.Full:
+            pass
+
+    def close(self) -> None:
+        with self._lock:
+            if self._stream is not None:
+                try:
+                    self._stream.stop()
+                    self._stream.close()
+                finally:
+                    self._stream = None
+
+    def flush(self) -> None:
+        """Throw away whatever is buffered (used right after speaking)."""
+        while True:
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                break
+        self.vad.reset()
+
+    # -- reading ---------------------------------------------------------
+    def read_utterance(self, timeout: float | None = None) -> np.ndarray | None:
+        """Block until a whole utterance is available (or timeout)."""
+        import time
+
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
+            if remaining is not None and remaining <= 0:
+                return None
+            try:
+                frame = self._queue.get(timeout=0.2 if remaining is None else min(0.2, remaining))
+            except queue.Empty:
+                continue
+            state = self.vad.push(frame)
+            if state == "end":
+                audio = self.vad.utterance
+                self.vad.utterance = None
+                if audio is not None:
+                    return audio
+
+
+def list_input_devices() -> list[str]:
+    """Every input device Windows reports, as readable lines."""
+    try:
+        import sounddevice as sd
+    except Exception:
+        return []
+    names = []
+    try:
+        for index, device in enumerate(sd.query_devices()):
+            if device.get("max_input_channels", 0) > 0:
+                names.append(f"[{index}] {device.get('name', '?')}")
+    except Exception:
+        return []
+    return names

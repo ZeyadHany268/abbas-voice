@@ -1,0 +1,52 @@
+{
+  "wake": {
+    "name_forms": ["عباس", "عباص", "عباسه", "عباسي", "اباس", "اباص", "ابس", "ابص", "عبص", "عبس", "abbas", "abbass", "abas", "abbase", "abbasi"],
+    "allow_name_alone": true
+  },
+  "stt": {
+    "model": "small",
+    "wake_model": "tiny",
+    "language": "ar",
+    "compute_type": "int8",
+    "beam_size": 5,
+    "device": "cpu"
+  },
+  "tts": {
+    "engine": "edge",
+    "voice": "ar-EG-ShakirNeural",
+    "rate": "+0%",
+    "volume": "+0%",
+    "fallback_engine": "sapi",
+    "cache": true
+  },
+  "llm": {
+    "provider": "none",
+    "base_url": "",
+    "model": "",
+    "api_key": "",
+    "api_key_env": "ABBAS_LLM_KEY",
+    "timeout_seconds": 30,
+    "max_tokens": 500,
+    "allow_actions": true
+  },
+  "ui": {
+    "tray": true,
+    "hotkey": "ctrl+alt+a",
+    "beep_on_wake": true,
+    "ack_phrase": "أيوه؟"
+  },
+  "behavior": {
+    "confirm_destructive": true,
+    "listen_timeout_seconds": 7,
+    "confirm_timeout_seconds": 9,
+    "max_utterance_seconds": 15,
+    "silence_ms": 800,
+    "min_speech_ms": 250,
+    "volume_step": 10,
+    "timer_sound": true
+  },
+  "paths": {
+    "screenshot_dir": "",
+    "log_dir": ""
+  }
+}

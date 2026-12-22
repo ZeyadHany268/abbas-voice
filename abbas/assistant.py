@@ -1,0 +1,278 @@
+"""The always-listening loop.
+
+Two recognisers: a tiny one that only has to catch the name, and a bigger one
+that transcribes the command. The microphone is muted (and its buffer cleared)
+while عباس is speaking so it never answers itself.
+"""
+
+from __future__ import annotations
+
+import threading
+
+from .actions import ActionRunner
+from .audio import Microphone, VadConfig
+from .brain import Brain
+from .config import Config
+from .stt import Transcriber
+from .tts import Speaker
+from .wake import WakeMatcher
+
+__all__ = ["Assistant", "preflight"]
+
+
+def preflight(config: Config) -> tuple[bool, str]:
+    """Can we even start? Returns (ok, message) with an Arabic explanation."""
+    try:
+        import sounddevice as sd
+    except Exception:
+        return False, (
+            "محتاج تسطّب مكتبات الصوت الأول:\n"
+            "  pip install -r requirements.txt\n"
+            "أو شغل setup.ps1 وهو بيسطّب كل حاجة."
+        )
+    try:
+        devices = [d for d in sd.query_devices() if d.get("max_input_channels", 0) > 0]
+    except Exception as exc:
+        return False, f"مش قادر أقرأ أجهزة الصوت: {exc}\nشغل: abbas --list-devices"
+    if not devices:
+        return False, "مفيش مايك متوصل. وصّل مايك وشغل: abbas --list-devices"
+    return True, ""
+
+
+class _MicAwareSpeaker:
+    """Puts the microphone to sleep while audio is playing."""
+
+    def __init__(self, assistant: "Assistant", speaker):
+        self.assistant = assistant
+        self.speaker = speaker
+
+    def say(self, text: str, block: bool = True) -> None:
+        assistant = self.assistant
+        assistant.speaking = True
+        try:
+            self.speaker.say(text, block=block)
+        finally:
+            assistant.speaking = False
+            assistant.mic.flush()
+
+    def precache(self, phrases=None) -> None:
+        if phrases is None:
+            self.speaker.precache()
+        else:
+            self.speaker.precache(phrases)
+
+    def stop(self) -> None:
+        self.speaker.stop()
+
+
+class Assistant:
+    def __init__(self, config: Config, log=None, dry_run: bool = False, speaker=None):
+        self.config = config
+        self.log = log
+        self.dry_run = dry_run
+        self.speaking = False
+        self._stop = threading.Event()
+        self._manual = threading.Event()
+
+        vad = VadConfig(
+            silence_ms=int(config.get("behavior.silence_ms", 800) or 800),
+            max_utterance_seconds=float(config.get("behavior.max_utterance_seconds", 15) or 15),
+            min_speech_seconds=float(config.get("behavior.min_speech_ms", 250) or 250) / 1000.0,
+        )
+        self.mic = Microphone(vad, log=log)
+        self.matcher = WakeMatcher(config)
+        self.speaker = speaker if speaker is not None else Speaker(config, log=log)
+        self.runner = ActionRunner(config, speaker=None, log=log, dry_run=dry_run)
+
+        self.wake_stt = Transcriber(
+            model_size=str(config.get("stt.wake_model", "tiny") or "tiny"),
+            compute_type=str(config.get("stt.compute_type", "int8") or "int8"),
+            language=str(config.get("stt.language", "ar") or "ar"),
+            beam_size=1,
+            initial_prompt="",
+            device=str(config.get("stt.device", "cpu") or "cpu"),
+            log=log,
+        )
+        self.command_stt = Transcriber(
+            model_size=str(config.get("stt.model", "small") or "small"),
+            compute_type=str(config.get("stt.compute_type", "int8") or "int8"),
+            language=str(config.get("stt.language", "ar") or "ar"),
+            beam_size=int(config.get("stt.beam_size", 5) or 5),
+            initial_prompt=str(config.get("stt.initial_prompt", "") or ""),
+            device=str(config.get("stt.device", "cpu") or "cpu"),
+            log=log,
+        )
+
+        guarded = _MicAwareSpeaker(self, self.speaker)
+        self.runner.speaker = guarded
+        self.brain = Brain(
+            config,
+            runner=self.runner,
+            speaker=guarded,
+            listener=self.listen_for_answer,
+            log=log,
+        )
+
+    # -- lifecycle -------------------------------------------------------
+    def run(self) -> None:
+        if self.log is not None:
+            self.log.info("عباس بدأ يسمع")
+        try:
+            self.speaker.precache()
+        except Exception:
+            pass
+        try:
+            print("بجهز موديل الاسم...")
+            self.wake_stt.load()
+            threading.Thread(target=self._load_command_model, daemon=True).start()
+        except Exception as exc:
+            if self.log is not None:
+                self.log.warning("model preload failed: %s", exc)
+
+        try:
+            self.mic.open()
+        except Exception as exc:
+            message = f"مش قادر أفتح المايك: {exc}\nشغل: abbas --selfcheck"
+            if self.log is not None:
+                self.log.error(message)
+            print(message)
+            return
+        try:
+            while not self._stop.is_set():
+                if self._manual.is_set():
+                    self._manual.clear()
+                    self.listen_now()
+                    continue
+                self._one_round(force=False)
+        finally:
+            self.mic.close()
+            self.runner.cancel_timers()
+            if self.log is not None:
+                self.log.info("عباس وقف")
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def trigger(self) -> None:
+        """Listen now, without waiting for the name (hotkey / tray)."""
+        self._manual.set()
+
+    # -- one pass of the loop --------------------------------------------
+    def _one_round(self, force: bool = False) -> None:
+        audio = self.mic.read_utterance(timeout=0.5)
+        if audio is None:
+            return
+        if self.speaking:
+            return
+        if force:
+            self.handle(self.command_stt.transcribe(audio))
+            return
+
+        heard = self.wake_stt.transcribe(audio)
+        if not heard:
+            return
+        match = self.matcher.check(heard)
+        if not match.matched and self.matcher.name_first(heard):
+            # The tiny model heard the name but garbled what came after it.
+            # Decide with the accurate model before ignoring the user.
+            accurate = self.command_stt.transcribe(audio)
+            if self.log is not None:
+                self.log.debug("second opinion=%r", accurate)
+            match = self.matcher.check(accurate)
+            if match.matched and not match.command:
+                match.command = ""
+        if self.log is not None:
+            self.log.debug("heard=%r matched=%s", heard, match.matched)
+        if not match.matched:
+            return
+
+        self._beep()
+        if match.command:
+            # The tiny model only had to spot the name; transcribe the same
+            # audio again with the command model so the words are accurate.
+            accurate = self.command_stt.transcribe(audio)
+            self.handle(accurate or match.command)
+            return
+
+        self._say_ack()
+        audio = self.mic.read_utterance(
+            timeout=float(self.config.get("behavior.listen_timeout_seconds", 7) or 7)
+        )
+        if audio is None:
+            return
+        self.handle(self.command_stt.transcribe(audio))
+
+    def _load_command_model(self) -> None:
+        try:
+            self.command_stt.load()
+            if self.log is not None:
+                self.log.info("command model ready")
+        except Exception as exc:
+            if self.log is not None:
+                self.log.warning("command model preload failed: %s", exc)
+
+    def listen_now(self) -> None:
+        """Hotkey / tray: listen for one command without the wake word."""
+        timeout = float(self.config.get("behavior.listen_timeout_seconds", 7) or 7)
+        audio = self.mic.read_utterance(timeout=timeout)
+        if audio is None:
+            return
+        self.handle(self.command_stt.transcribe(audio))
+
+    def handle(self, text: str) -> None:
+        text = (text or "").strip()
+        if not text:
+            return
+        if self.log is not None:
+            self.log.info("command=%r", text)
+        try:
+            self.brain.handle(text)
+        except Exception:
+            if self.log is not None:
+                self.log.exception("handle failed for %r", text)
+            try:
+                self.brain.say("حصلت مشكلة، جرب تاني.")
+            except Exception:
+                pass
+
+    def listen_for_answer(self, timeout: float | None = None) -> str:
+        audio = self.mic.read_utterance(timeout=timeout)
+        if audio is None:
+            return ""
+        return self.command_stt.transcribe(audio)
+
+    # -- little helpers ---------------------------------------------------
+    def _say_ack(self) -> None:
+        phrase = str(self.config.get("ui.ack_phrase", "أيوه؟") or "")
+        if phrase:
+            self.brain.say(phrase)
+
+    def _beep(self) -> None:
+        if not self.config.get("ui.beep_on_wake", True):
+            return
+        try:
+            import winsound
+
+            winsound.Beep(1200, 90)
+        except Exception:
+            print("\a", end="", flush=True)
+
+    # -- hotkey -----------------------------------------------------------
+    def start_hotkey(self) -> None:
+        spec = str(self.config.get("ui.hotkey", "ctrl+alt+a") or "")
+        if not spec:
+            return
+        try:
+            from pynput import keyboard
+        except Exception:
+            if self.log is not None:
+                self.log.warning("pynput مش متاح، الهوت كي مش هيشتغل")
+            return
+        combo = "+".join(f"<{part.strip()}>" if len(part.strip()) > 1 else part.strip() for part in spec.split("+"))
+        try:
+            listener = keyboard.GlobalHotKeys({combo: self.trigger})
+            listener.daemon = True
+            listener.start()
+        except Exception:
+            if self.log is not None:
+                self.log.exception("مقدرتش أسجل الهوت كي %s", combo)

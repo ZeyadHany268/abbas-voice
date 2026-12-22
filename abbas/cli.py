@@ -1,0 +1,249 @@
+"""Command line entry point."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+from logging.handlers import RotatingFileHandler
+
+from . import __version__, autostart
+from .actions import ActionRunner
+from .brain import Brain
+from .config import Config, apply_llm_preset
+from .llm import build_provider
+from .selfcheck import run_selfcheck
+from .tts import NullSpeaker
+
+__all__ = ["main", "build_parser"]
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="abbas",
+        description="عباس: مساعد صوتي عربي للويندوز",
+    )
+    parser.add_argument("--version", action="version", version=f"abbas {__version__}")
+    parser.add_argument("--config", help="مسار ملف الإعدادات (افتراضي: %%APPDATA%%\\Abbas\\config.json)")
+    parser.add_argument("--set", action="append", metavar="KEY=VALUE", help="تعديل إعداد، مثال: --set llm.provider=ollama")
+    parser.add_argument("--llm", metavar="PROVIDER[:MODEL]", help="تظبيط سريع للمزود: ollama / openai / groq / openrouter / gemini / none")
+    parser.add_argument("--selfcheck", action="store_true", help="افحص كل حاجة وقولي الناقص")
+    parser.add_argument("--text", action="store_true", help="وضع النص: اكتب الأوامر بدل ما تتكلم")
+    parser.add_argument("--ask", metavar="TEXT", help="نفذ أمر واحد واطلع")
+    parser.add_argument("--say", metavar="TEXT", help="قول النص ده بصوت عالي")
+    parser.add_argument("--dry-run", action="store_true", help="قول هتعمل إيه من غير ما تنفذ")
+    parser.add_argument("--no-tray", action="store_true", help="من غير أيقونة التراي")
+    parser.add_argument("--install-autostart", action="store_true", help="شغل مع الويندوز")
+    parser.add_argument("--remove-autostart", action="store_true", help="شيل التشغيل مع الويندوز")
+    parser.add_argument("--list-devices", action="store_true", help="اعرض أجهزة الصوت")
+    parser.add_argument("--download-models", action="store_true", help="نزل موديلات Whisper دلوقتي")
+    parser.add_argument("--make-icon", metavar="PATH", help="اكتب أيقونة .ico (بيستخدمها setup.ps1)")
+    parser.add_argument("--log-level", default="INFO", help="DEBUG / INFO / WARNING / ERROR")
+    return parser
+
+
+def setup_logging(config: Config, level: str = "INFO") -> logging.Logger:
+    logger = logging.getLogger("abbas")
+    logger.setLevel(getattr(logging, str(level).upper(), logging.INFO))
+    for handler in list(logger.handlers):
+        try:
+            handler.close()
+        except Exception:
+            pass
+    logger.handlers.clear()
+
+    formatter = logging.Formatter("%(asctime)s %(levelname)s %(message)s")
+
+    try:
+        config.log_dir().mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(
+            config.log_dir() / "abbas.log",
+            maxBytes=2_000_000,
+            backupCount=3,
+            encoding="utf-8",
+        )
+        handler.setFormatter(formatter)
+        logger.addHandler(handler)
+    except OSError:
+        pass
+
+    console = logging.StreamHandler()
+    console.setFormatter(formatter)
+    console.setLevel(logging.WARNING)
+    logger.addHandler(console)
+    return logger
+
+
+def _apply_settings(config: Config, args) -> None:
+    if args.llm:
+        provider, _, model = args.llm.partition(":")
+        apply_llm_preset(config, provider, model or None)
+    for item in args.set or []:
+        key, _, value = item.partition("=")
+        if not key:
+            continue
+        lowered = value.strip().lower()
+        if lowered in {"true", "false"}:
+            config.set(key.strip(), lowered == "true")
+        else:
+            try:
+                config.set(key.strip(), int(value))
+            except ValueError:
+                config.set(key.strip(), value)
+
+
+def _text_mode(config: Config, logger: logging.Logger, dry_run: bool) -> int:
+    runner = ActionRunner(config, log=logger, dry_run=dry_run)
+    speaker = NullSpeaker()
+    brain = Brain(config, runner=runner, speaker=speaker, log=logger)
+    print("وضع النص. اكتب أمرك (أو 'خروج').")
+    while True:
+        try:
+            line = input("> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return 0
+        if not line:
+            continue
+        if line in {"خروج", "exit", "quit", "q"}:
+            return 0
+        plan = brain.plan(line)
+        print(f"[{plan.intent.kind}] {plan.intent.describe()}" + (f"  ({plan.source})" if plan.source != "rule" else ""))
+        brain.handle(line)
+
+
+def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    config = Config.load(args.config)
+    first_run = not config.path.exists()
+    _apply_settings(config, args)
+    logger = setup_logging(config, args.log_level)
+
+    if args.set or args.llm:
+        path = config.save()
+        print(f"اتحفظ: {path}")
+        modes = (
+            args.selfcheck, args.text, args.ask, args.say, args.list_devices,
+            args.download_models, args.make_icon, args.install_autostart,
+            args.remove_autostart,
+        )
+        if not any(modes):
+            return 0
+
+    if args.selfcheck:
+        return run_selfcheck(config)
+
+    if args.list_devices:
+        from .audio import list_input_devices
+
+        devices = list_input_devices()
+        print("\n".join(devices) if devices else "مفيش أجهزة إدخال.")
+        return 0
+
+    if args.install_autostart:
+        ok = autostart.enable()
+        print("تمام، عباس هيشتغل مع الويندوز." if ok else "مقدرتش أظبط التشغيل التلقائي.")
+        return 0 if ok else 1
+
+    if args.remove_autostart:
+        autostart.disable()
+        print("شلت التشغيل مع الويندوز.")
+        return 0
+
+    if args.download_models:
+        from .stt import Transcriber
+
+        for size in (config.get("stt.wake_model", "tiny"), config.get("stt.model", "small")):
+            print(f"بننزل موديل {size} ...")
+            Transcriber(model_size=str(size), log=logger).load()
+        print("تمام، الموديلات جاهزة.")
+        return 0
+
+    if args.make_icon:
+        from .tray import make_icon_image
+
+        image = make_icon_image(256)
+        image.save(args.make_icon, sizes=[(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+        print(f"اتكتبت: {args.make_icon}")
+        return 0
+
+    if args.say:
+        from .tts import Speaker
+
+        Speaker(config, log=logger).say(args.say)
+        return 0
+
+    if args.ask:
+        runner = ActionRunner(config, log=logger, dry_run=args.dry_run)
+        speaker = NullSpeaker()
+        brain = Brain(config, runner=runner, speaker=speaker, provider=build_provider(config), log=logger)
+        plan = brain.plan(args.ask)
+        print(f"[{plan.intent.kind}] {plan.intent.describe()}")
+        result = brain.handle(args.ask)
+        if result is not None:
+            print(f"النتيجة: {result.spoken}")
+        return 0
+
+    if args.text:
+        return _text_mode(config, logger, args.dry_run)
+
+    # default: run the assistant
+    from .assistant import Assistant, preflight
+
+    if first_run:
+        print("أول تشغيل، بنفحص كل حاجة الأول:\n")
+        run_selfcheck(config)
+        try:
+            config.save()
+        except OSError:
+            pass
+
+    ok, message = preflight(config)
+    if not ok:
+        print(message)
+        return 1
+
+    assistant = Assistant(config, log=logger, dry_run=args.dry_run)
+    assistant.start_hotkey()
+
+    if args.no_tray or not config.get("ui.tray", True):
+        try:
+            assistant.run()
+        except KeyboardInterrupt:
+            assistant.stop()
+        return 0
+
+    import threading
+
+    try:
+        from .tray import run_tray
+    except ImportError:
+        print("أيقونة التراي مش متاحة (pystray / pillow)، هشغل من غيرها.")
+        run_tray = None
+
+    if run_tray is None:
+        try:
+            assistant.run()
+        except KeyboardInterrupt:
+            assistant.stop()
+        return 0
+
+    thread = threading.Thread(target=assistant.run, daemon=True)
+    thread.start()
+    try:
+        run_tray(assistant, config, log=logger)
+    finally:
+        assistant.stop()
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())
