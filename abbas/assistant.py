@@ -39,6 +39,17 @@ def preflight(config: Config) -> tuple[bool, str]:
     return True, ""
 
 
+def _optional_float(value):
+    """A number, or None when the setting is empty (meaning "no limit")."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
 class _MicAwareSpeaker:
     """Puts the microphone to sleep while audio is playing."""
 
@@ -120,6 +131,8 @@ class Assistant:
             beam_size=int(config.get("stt.beam_size", 5) or 5),
             initial_prompt=str(config.get("stt.initial_prompt", "") or ""),
             device=str(config.get("stt.device", "cpu") or "cpu"),
+            no_speech_threshold=float(config.get("stt.no_speech_threshold", 1.0) or 1.0),
+            log_prob_threshold=_optional_float(config.get("stt.log_prob_threshold", "")),
             log=log,
         )
 

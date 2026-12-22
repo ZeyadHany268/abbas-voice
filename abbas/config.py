@@ -31,6 +31,8 @@ DEFAULTS: dict[str, Any] = {
         "wake_model": "tiny",
         "language": "ar",
         "compute_type": "int8",
+        "no_speech_threshold": 1.0,
+        "log_prob_threshold": "",
         "beam_size": 5,
         "device": "cpu",
         "initial_prompt": (

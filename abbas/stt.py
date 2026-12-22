@@ -26,6 +26,13 @@ class Transcriber:
     initial_prompt: str = ""
     device: str = "cpu"
     log: object | None = None
+    # Whisper throws its own result away when it decides a window is "not
+    # speech". On a noisy laptop microphone that decision is often wrong and
+    # the answer is an empty string with no explanation anywhere. The caller
+    # already decided this is speech (the detector only hands over utterances),
+    # so the throwing-away is disabled by default.
+    no_speech_threshold: float | None = 1.0
+    log_prob_threshold: float | None = None
 
     def __post_init__(self) -> None:
         self._model = None
@@ -76,12 +83,22 @@ class Transcriber:
             # amplified into a hiss.
             audio = audio * min(20.0, 0.5 / peak)
         self.load()
-        segments, _info = self._model.transcribe(
+        segments, info = self._model.transcribe(
             audio,
             language=language or self.language,
             beam_size=self.beam_size,
             initial_prompt=self.initial_prompt or None,
             condition_on_previous_text=False,
             vad_filter=False,
+            no_speech_threshold=self.no_speech_threshold,
+            log_prob_threshold=self.log_prob_threshold,
         )
+        if self.log is not None:
+            self.log.debug(
+                "whisper %s: duration=%.1f lang=%s p=%.2f",
+                self.model_size,
+                getattr(info, "duration", 0.0) or 0.0,
+                getattr(info, "language", "?"),
+                getattr(info, "language_probability", 0.0) or 0.0,
+            )
         return " ".join(segment.text.strip() for segment in segments).strip()
