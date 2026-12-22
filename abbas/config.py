@@ -54,7 +54,7 @@ DEFAULTS: dict[str, Any] = {
         "api_key": "",
         "api_key_env": "ABBAS_LLM_KEY",
         "timeout_seconds": 30,
-        "max_tokens": 500,
+        "max_tokens": 1500,
         "allow_actions": True,
     },
     "ui": {
@@ -99,7 +99,8 @@ LLM_PRESETS: dict[str, dict[str, str]] = {
     },
     "gemini": {
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-        "model": "gemini-2.0-flash",
+        # the free-tier Gemini model as of December 2026 (see ai.google.dev pricing)
+        "model": "gemini-helium",
     },
     "together": {
         "base_url": "https://api.together.xyz/v1",

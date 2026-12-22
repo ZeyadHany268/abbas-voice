@@ -26,7 +26,7 @@
     "api_key": "",
     "api_key_env": "ABBAS_LLM_KEY",
     "timeout_seconds": 30,
-    "max_tokens": 500,
+    "max_tokens": 1500,
     "allow_actions": true
   },
   "ui": {
