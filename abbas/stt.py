@@ -65,8 +65,16 @@ class Transcriber:
             return ""
         if audio.dtype != np.float32:
             audio = audio.astype(np.float32)
-        if float(np.max(np.abs(audio))) < 1e-4:
+        peak = float(np.max(np.abs(audio)))
+        if peak < 1e-4:
             return ""
+        if peak < 0.2:
+            # A quiet laptop microphone can land around -28 dBFS, which is
+            # enough for a human and not enough for Whisper: it answers with
+            # nothing at all. Lifting the clip to a comfortable level is safe
+            # and costs one multiply, and it is capped so a silent room is not
+            # amplified into a hiss.
+            audio = audio * min(20.0, 0.5 / peak)
         self.load()
         segments, _info = self._model.transcribe(
             audio,
