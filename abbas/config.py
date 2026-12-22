@@ -34,7 +34,7 @@ DEFAULTS: dict[str, Any] = {
         "compute_type": "int8",
         "no_speech_threshold": 1.0,
         "log_prob_threshold": "",
-        "beam_size": 5,
+        "beam_size": 1,
         "device": "cpu",
         "initial_prompt": (
             "دي أوامر بالعربي المصري: يا عباس افتح يوتيوب، شغل كروم، "
@@ -86,7 +86,7 @@ DEFAULTS: dict[str, Any] = {
         "listen_timeout_seconds": 7.0,
         "confirm_timeout_seconds": 9.0,
         "max_utterance_seconds": 15.0,
-        "silence_ms": 600,
+        "silence_ms": 500,
         "min_speech_ms": 250,
         "volume_step": 10,
         "timer_sound": True,

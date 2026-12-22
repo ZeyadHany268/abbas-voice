@@ -120,5 +120,51 @@ class EndToEndAudioTests(unittest.TestCase):
         self.assertTrue(self._feed(audio + noise), "background noise stopped the detector")
 
 
+class LoopSurvivesTests(unittest.TestCase):
+    """The assistant's own run() loop, not just one call to it."""
+
+    @unittest.skipUnless(WAV and Path(WAV).exists(), "set ABBAS_E2E_WAV to a real Arabic wav")
+    def test_two_commands_in_a_row_through_the_live_loop(self):
+        config = Config(
+            {
+                "stt": {"model": "small", "wake_model": "small"},
+                "behavior": {"silence_ms": 600, "min_speech_ms": 250},
+                "ui": {"beep_on_wake": False},
+            }
+        )
+        assistant = Assistant(config, log=None, dry_run=True)
+        assistant.mic.open = lambda: None
+        assistant.mic.close = lambda: None
+        handled = []
+
+        def record(text):
+            handled.append(text)
+
+        assistant.handle = record
+
+        audio = load_wav(WAV)
+        frame = assistant.mic.vad.config.frame_samples
+        frames = [audio[i : i + frame] for i in range(0, len(audio) - frame + 1, frame)]
+
+        thread = threading.Thread(target=assistant.run, daemon=True)
+        thread.start()
+
+        def feed(count, timeout=90):
+            for chunk in frames:
+                assistant.mic._queue.put(chunk)
+                time.sleep(0.030)
+            deadline = time.time() + timeout
+            while time.time() < deadline and len(handled) < count:
+                time.sleep(0.2)
+
+        feed(1)
+        self.assertEqual(len(handled), 1, "the first command did not arrive")
+        feed(2)
+        self.assertEqual(len(handled), 2, "the second command never arrived: the loop died after the first")
+        assistant.stop()
+        thread.join(timeout=10)
+        self.assertFalse(thread.is_alive(), "run() did not stop when asked")
+
+
 if __name__ == "__main__":
     unittest.main()

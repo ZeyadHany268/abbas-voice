@@ -817,10 +817,34 @@ class Speaker:
                 pass
 
     def _play_audio(self, samples, samplerate: int) -> None:
+        """Play, but never wait forever.
+
+        ``sd.wait()`` has no timeout, and on a machine where the output device
+        is grabbed by something else it can simply never return. The speaker
+        lock is held while it waits, so one stuck reply froze the whole
+        assistant: the first command worked and nothing after it did, until a
+        restart. Waiting with a deadline costs nothing and cannot hang.
+        """
+        import time
+
         import sounddevice as sd
 
         sd.play(samples, samplerate)
-        sd.wait()
+        seconds = float(len(samples)) / float(samplerate or 1)
+        deadline = time.monotonic() + seconds + 5.0
+        while time.monotonic() < deadline:
+            try:
+                stream = sd.get_stream()
+            except Exception:
+                return
+            if stream is None or not getattr(stream, "active", False):
+                return
+            time.sleep(0.05)
+        try:
+            sd.stop()
+        except Exception:
+            pass
+        raise RuntimeError("الصوت ما خلصش في الوقت المتوقع")
 
     # -- last resort -----------------------------------------------------
     def _text_only(self, text: str) -> None:

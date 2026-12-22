@@ -22,7 +22,7 @@ class Transcriber:
     model_size: str = "small"
     compute_type: str = "int8"
     language: str = "ar"
-    beam_size: int = 5
+    beam_size: int = 1
     initial_prompt: str = ""
     device: str = "cpu"
     log: object | None = None

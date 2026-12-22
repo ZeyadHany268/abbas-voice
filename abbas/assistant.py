@@ -8,6 +8,7 @@ while عباس is speaking so it never answers itself.
 from __future__ import annotations
 
 import threading
+import time
 
 from .actions import ActionRunner
 from .audio import Microphone, VadConfig
@@ -98,7 +99,7 @@ class Assistant:
         self._manual = threading.Event()
 
         vad = VadConfig(
-            silence_ms=int(config.get("behavior.silence_ms", 600) or 600),
+            silence_ms=int(config.get("behavior.silence_ms", 500) or 500),
             max_utterance_seconds=float(config.get("behavior.max_utterance_seconds", 15) or 15),
             min_speech_seconds=float(config.get("behavior.min_speech_ms", 250) or 250) / 1000.0,
             min_rms=float(config.get("behavior.min_rms", 0.006) or 0.006),
@@ -135,7 +136,7 @@ class Assistant:
             model_size=str(config.get("stt.model", "small") or "small"),
             compute_type=str(config.get("stt.compute_type", "int8") or "int8"),
             language=str(config.get("stt.language", "ar") or "ar"),
-            beam_size=int(config.get("stt.beam_size", 5) or 5),
+            beam_size=int(config.get("stt.beam_size", 1) or 1),
             initial_prompt=str(config.get("stt.initial_prompt", "") or ""),
             device=str(config.get("stt.device", "cpu") or "cpu"),
             no_speech_threshold=float(config.get("stt.no_speech_threshold", 1.0) or 1.0),
@@ -185,11 +186,25 @@ class Assistant:
             return
         try:
             while not self._stop.is_set():
-                if self._manual.is_set():
-                    self._manual.clear()
-                    self.listen_now()
-                    continue
-                self._one_round(force=False)
+                # One bad turn must never end the assistant. This loop used to
+                # have no except at all, so the first exception anywhere - a
+                # reply that failed to play, an action that raised, a device
+                # that vanished - fell through to the finally below, closed the
+                # microphone and killed the thread. The tray icon stayed up and
+                # the app looked alive while being completely deaf: the first
+                # command worked and nothing after it did.
+                try:
+                    if self._manual.is_set():
+                        self._manual.clear()
+                        self.listen_now()
+                        continue
+                    self._one_round(force=False)
+                except Exception:
+                    if self.log is not None:
+                        self.log.exception("جولة فشلت، وعباس لسه شغال")
+                    self.mic.drop_pending()
+                    self.speaking = False
+                    time.sleep(0.2)
         finally:
             self.mic.close()
             self.runner.cancel_timers()
@@ -205,6 +220,8 @@ class Assistant:
 
     # -- one pass of the loop --------------------------------------------
     def _one_round(self, force: bool = False) -> None:
+        if self.log is not None:
+            self.log.debug("دورة: بستنى كلام")
         audio = self.mic.read_utterance(timeout=0.5)
         if audio is None:
             return
