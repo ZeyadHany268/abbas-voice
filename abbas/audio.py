@@ -48,14 +48,23 @@ class EnergyVAD:
         self.config = config or VadConfig()
         self.reset()
 
-    def reset(self) -> None:
+    def reset(self, keep_room: bool = False) -> None:
+        """Forget the current utterance.
+
+        ``keep_room`` keeps what it learned about the room: the noise floor and
+        the fact that warm-up already happened. Without it, everything spoken
+        in the first 450ms after a reset is thrown away as warm-up, which is
+        exactly the wrong thing to do right after a beep.
+        """
+        noise_floor = self._noise_floor if keep_room else 0.0
+        warmup = self._warmup if keep_room else 0
         self._speaking = False
         self._speech_frames = 0
         self._silence_frames = 0
-        self._noise_floor = 0.0
+        self._noise_floor = noise_floor
         self._frames: list[np.ndarray] = []
         self._preroll: list[np.ndarray] = []
-        self._warmup = 0
+        self._warmup = warmup
         self.utterance: np.ndarray | None = None
 
     @property
@@ -167,14 +176,23 @@ class Microphone:
                 finally:
                     self._stream = None
 
-    def flush(self) -> None:
-        """Throw away whatever is buffered (used right after speaking)."""
+    def drop_pending(self) -> None:
+        """Throw away buffered audio without forgetting the room.
+
+        Used after the beep: the beep comes out of the speakers and goes
+        straight back into the microphone, and those few loud frames used to
+        look like the start of a command.
+        """
         while True:
             try:
                 self._queue.get_nowait()
             except queue.Empty:
                 break
-        self.vad.reset()
+
+    def flush(self) -> None:
+        """Throw away whatever is buffered (used right after speaking)."""
+        self.drop_pending()
+        self.vad.reset(keep_room=True)
 
     # -- reading ---------------------------------------------------------
     def read_utterance(self, timeout: float | None = None) -> np.ndarray | None:

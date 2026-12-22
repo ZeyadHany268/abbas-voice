@@ -199,6 +199,9 @@ class Assistant:
             return
 
         self._beep()
+        # the beep goes out of the speakers and back into the mic; those frames
+        # are not the user talking
+        self.mic.drop_pending()
         if match.command:
             # The tiny model only had to spot the name; transcribe the same
             # audio again with the command model so the words are accurate.
@@ -207,6 +210,7 @@ class Assistant:
             return
 
         self._say_ack()
+        self.mic.drop_pending()
         timeout = float(self.config.get("behavior.listen_timeout_seconds", 7) or 7)
         audio = self.mic.read_utterance(timeout=timeout)
         if audio is None:

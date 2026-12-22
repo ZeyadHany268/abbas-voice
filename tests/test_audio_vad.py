@@ -6,7 +6,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import numpy as np  # noqa: E402
 
-from abbas.audio import SAMPLE_RATE, EnergyVAD, VadConfig  # noqa: E402
+from abbas.audio import SAMPLE_RATE, EnergyVAD, Microphone, VadConfig  # noqa: E402
 
 
 def frame(amplitude: float) -> np.ndarray:
@@ -24,6 +24,33 @@ def noise_frame(amplitude: float, seed: int) -> np.ndarray:
     samples = VadConfig().frame_samples
     rng = np.random.default_rng(seed)
     return (rng.standard_normal(samples) * amplitude).astype(np.float32)
+
+
+class RoomMemoryTests(unittest.TestCase):
+    def test_reset_keeps_what_it_learned_about_the_room(self):
+        vad = EnergyVAD(VadConfig())
+        warmup(vad, 20)
+        vad._noise_floor = 0.02
+        vad.reset(keep_room=True)
+        self.assertEqual(vad._warmup, VadConfig().warmup_frames)
+        self.assertAlmostEqual(vad._noise_floor, 0.02)
+
+    def test_a_plain_reset_forgets_the_room(self):
+        vad = EnergyVAD(VadConfig())
+        warmup(vad, 20)
+        vad._noise_floor = 0.02
+        vad.reset()
+        self.assertEqual(vad._warmup, 0)
+        self.assertEqual(vad._noise_floor, 0.0)
+
+    def test_dropping_pending_audio_leaves_the_vad_alone(self):
+        mic = Microphone(VadConfig())
+        warmup(mic.vad, 20)
+        mic._queue.put(frame(0.5))
+        mic._queue.put(frame(0.5))
+        mic.drop_pending()
+        self.assertTrue(mic._queue.empty())
+        self.assertEqual(mic.vad._warmup, VadConfig().warmup_frames)
 
 
 class VadTests(unittest.TestCase):

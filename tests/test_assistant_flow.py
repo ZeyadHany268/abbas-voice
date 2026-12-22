@@ -32,6 +32,9 @@ class FakeMic:
     def flush(self):
         self.flushed += 1
 
+    def drop_pending(self):
+        self.dropped = getattr(self, "dropped", 0) + 1
+
     def read_utterance(self, timeout=None):
         if not self.utterances:
             return None
