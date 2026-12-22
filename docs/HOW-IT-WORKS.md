@@ -44,7 +44,7 @@ WakeMatcher  --- الاسم لوحده؟ ولا الاسم + فعل أمر؟
 | `abbas/llm.py` | Ollama و OpenAI-compatible، وقراءة رد الموديل |
 | `abbas/brain.py` | التوصيل: قاعدة -> موديل -> تأكيد -> تنفيذ |
 | `abbas/assistant.py` | الحلقة الرئيسية، الهوت كي، حوار التأكيد |
-| `abbas/tts.py` | edge-tts + SAPI + كاش للجمل المتكررة |
+| `abbas/tts.py` | الكلام: edge (نت) ثم piper (محلي أوفلاين) ثم SAPI (ويندوز)، مع كاش وقاطع للشبكة الوحشة |
 | `abbas/tray.py` | أيقونة التراي والقائمة |
 | `abbas/autostart.py` | مفتاح HKCU Run |
 | `abbas/selfcheck.py` | فحص أول تشغيل |

@@ -40,12 +40,19 @@ DEFAULTS: dict[str, Any] = {
         ),
     },
     "tts": {
-        "engine": "edge",
+        # auto  = edge once, then the offline voice if the network is bad
+        # piper = offline only (no network at all), sapi = Windows voices only
+        # none  = text only
+        "engine": "auto",
         "voice": "ar-EG-ShakirNeural",
         "rate": "+0%",
         "volume": "+0%",
-        "fallback_engine": "sapi",
         "cache": True,
+        "edge_timeout_seconds": 4,
+        "edge_cooldown_seconds": 900,
+        "piper_voice": "",
+        "piper_length_scale": 1.0,
+        "sapi_voice": "",
     },
     "llm": {
         "provider": "none",
@@ -208,7 +215,7 @@ class Config:
         model = str(self.get("stt.model", ""))
         if model not in {"tiny", "base", "small", "medium", "large-v3", "distil-large-v3"}:
             issues.append(f"stt.model مش معروف: {model}")
-        if self.get("tts.engine") not in {"edge", "sapi", "none"}:
+        if self.get("tts.engine") not in {"auto", "edge", "piper", "sapi", "none"}:
             issues.append(f"tts.engine مش معروف: {self.get('tts.engine')}")
         provider = str(self.get("llm.provider", "none"))
         if provider not in {"none", *LLM_PRESETS}:

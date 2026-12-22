@@ -12,12 +12,16 @@
     "device": "cpu"
   },
   "tts": {
-    "engine": "edge",
+    "engine": "auto",
     "voice": "ar-EG-ShakirNeural",
     "rate": "+0%",
     "volume": "+0%",
-    "fallback_engine": "sapi",
-    "cache": true
+    "cache": true,
+    "edge_timeout_seconds": 4,
+    "edge_cooldown_seconds": 900,
+    "piper_voice": "",
+    "piper_length_scale": 1.0,
+    "sapi_voice": ""
   },
   "llm": {
     "provider": "none",

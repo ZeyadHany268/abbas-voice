@@ -125,13 +125,36 @@ def check_internet() -> tuple[bool, str, str]:
     for host in ("speech.platform.bing.com", "www.bing.com"):
         try:
             with socket.create_connection((host, 443), timeout=3):
-                return _ok(True, "الإنترنت", "الصوت العربي شغال")
+                return _ok(True, "الإنترنت", "متاح")
         except OSError:
             continue
     return _ok(
         False,
         "الإنترنت",
-        "مفيش نت: صوت edge-tts هيقع على صوت ويندوز، والأوامر المحلية شغالة عادي",
+        "مفيش نت: الأوامر المحلية شغالة، لكن صوت edge والذكاء الاصطناعي السحابي مش هيشتغلوا",
+    )
+
+
+def check_voices(config: Config) -> tuple[bool, str, str]:
+    from .tts import describe_voices
+
+    report = describe_voices(config)
+    engine = report["engine"]
+    if engine == "none":
+        return _ok(True, "الصوت", "متقفل (وضع نص)")
+    parts = []
+    if report["piper_model"]:
+        parts.append("صوت محلي أوفلاين جاهز")
+    elif report["piper_package"]:
+        parts.append("piper متسطب بس الصوت مش متحمل: شغل abbas --install-voice")
+    if report["sapi_arabic"]:
+        parts.append("صوت ويندوز عربي: " + "، ".join(report["sapi_arabic"][:2]))
+    if parts:
+        return _ok(True, f"الصوت ({engine})", " | ".join(parts))
+    return _ok(
+        False,
+        f"الصوت ({engine})",
+        "مفيش صوت عربي على الجهاز: شغل abbas --install-voice (61 ميجا مرة واحدة)",
     )
 
 
@@ -169,6 +192,7 @@ def checks(config: Config) -> list[tuple[bool, str, str]]:
     results.append(check_microphone())
     results.append(check_speaker())
     results.append(check_models(config))
+    results.append(check_voices(config))
     results.append(check_internet())
     results.append(check_llm(config))
     results.append(_ok(autostart.status(), "التشغيل مع الويندوز", "متظبط" if autostart.status() else "مش متظبط"))

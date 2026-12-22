@@ -1,0 +1,134 @@
+"""Speaking: engine choice, the edge circuit breaker, and the local fallback."""
+
+import io
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from abbas.config import Config  # noqa: E402
+from abbas import tts  # noqa: E402
+from abbas.tts import NullSpeaker, Speaker, describe_voices, piper_model_path  # noqa: E402
+
+
+class Recorder:
+    def __init__(self):
+        self.played = []
+
+    def __call__(self, samples, samplerate):
+        self.played.append((len(samples), samplerate))
+
+
+def speaker(engine="auto", play=None, edge_synth=None, voices=None):
+    cfg = Config({"tts": {"engine": engine, "piper_voice": "", "edge_timeout_seconds": 1}})
+    return Speaker(cfg, play=play or Recorder(), edge_synth=edge_synth)
+
+
+class EngineTests(unittest.TestCase):
+    def test_engine_none_only_prints(self):
+        sp = speaker("none")
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            sp.say("أهلاً")
+        self.assertIn("أهلاً", buffer.getvalue())
+        self.assertEqual(sp._play_impl.played, [])
+
+    def test_no_voice_at_all_falls_back_to_text(self):
+        play = Recorder()
+        sp = speaker("piper", play=play)
+        with mock.patch.object(tts, "voices_dir", lambda: Path(tempfile.gettempdir()) / "no-such-voices"):
+            buffer = io.StringIO()
+            with redirect_stdout(buffer):
+                sp.say("مفيش صوت")
+        self.assertEqual(play.played, [])
+        self.assertIn("مفيش صوت", buffer.getvalue())
+        self.assertIn("--install-voice", buffer.getvalue())
+
+    def test_edge_failure_switches_to_local_for_the_cooldown(self):
+        calls = {"edge": 0}
+
+        def failing_edge(text):
+            calls["edge"] += 1
+            raise OSError("connection closed")
+
+        sp = speaker("auto", edge_synth=failing_edge)
+        with mock.patch.object(tts, "voices_dir", lambda: Path(tempfile.gettempdir()) / "no-such-voices"):
+            with redirect_stdout(io.StringIO()):
+                sp.say("أول رد")
+                sp.say("تاني رد")
+                sp.say("تالت رد")
+        # one attempt only, then the breaker keeps it away
+        self.assertEqual(calls["edge"], 1)
+
+    def test_edge_success_does_not_trip_the_breaker(self):
+        calls = {"edge": 0}
+
+        def good_edge(text):
+            calls["edge"] += 1
+            return Path("/tmp/does-not-matter.mp3")
+
+        sp = speaker("auto", edge_synth=good_edge)
+        sp._play_file = lambda path: None  # no soundcard in tests
+        with redirect_stdout(io.StringIO()):
+            sp.say("أهلاً")
+            sp.say("تاني")
+        self.assertEqual(calls["edge"], 2)
+        self.assertEqual(sp._edge_down_until, 0.0)
+
+    def test_pinned_piper_never_touches_the_network(self):
+        calls = {"edge": 0}
+
+        def edge(text):  # pragma: no cover - must not run
+            calls["edge"] += 1
+            raise AssertionError("pinned piper should not call edge")
+
+        sp = speaker("piper", edge_synth=edge)
+        with mock.patch.object(tts, "voices_dir", lambda: Path(tempfile.gettempdir()) / "no-such-voices"):
+            with redirect_stdout(io.StringIO()):
+                sp.say("أهلاً")
+        self.assertEqual(calls["edge"], 0)
+
+
+class VoiceDiscoveryTests(unittest.TestCase):
+    def test_describe_voices_shape(self):
+        report = describe_voices(Config({}))
+        self.assertIn("engine", report)
+        self.assertIn("piper_package", report)
+        self.assertIn("piper_model", report)
+        self.assertIn("sapi_arabic", report)
+        self.assertIsInstance(report["sapi_arabic"], list)
+
+    def test_piper_model_path_uses_the_config_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            model = Path(tmp) / "voice.onnx"
+            model.write_bytes(b"x")
+            cfg = Config({"tts": {"piper_voice": str(model)}})
+            self.assertEqual(piper_model_path(cfg), model)
+
+    def test_piper_model_path_missing_override_returns_none(self):
+        cfg = Config({"tts": {"piper_voice": "/nope/none.onnx"}})
+        self.assertIsNone(piper_model_path(cfg))
+
+    def test_install_voice_is_a_no_op_when_the_file_is_there(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            model = Path(tmp) / f"{tts.PIPER_VOICE}.onnx"
+            model.write_bytes(b"0" * 1_000_001)
+            with mock.patch.object(tts, "voices_dir", lambda: Path(tmp)):
+                result = tts.install_piper_voice(Config({}), out=lambda *_: None)
+            self.assertEqual(result, model)
+
+
+class NullSpeakerTests(unittest.TestCase):
+    def test_collects_what_it_said(self):
+        sp = NullSpeaker(echo=False)
+        sp.say("واحد")
+        sp.say("اتنين")
+        self.assertEqual(sp.spoken, ["واحد", "اتنين"])
+
+
+if __name__ == "__main__":
+    unittest.main()

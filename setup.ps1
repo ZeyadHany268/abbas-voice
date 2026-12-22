@@ -7,6 +7,7 @@
 
   خيارات:
       -SkipModels    من غير ما ينزل موديلات Whisper (هتتحمل أول تشغيل)
+      -SkipVoice     من غير ما ينزل الصوت العربي المحلي
       -AutoStart     يشغل عباس مع الويندوز
       -NoShortcuts   من غير اختصارات على الديسكتوب وقائمة ابدأ
 #>
@@ -14,7 +15,8 @@
 param(
     [switch]$SkipModels,
     [switch]$AutoStart,
-    [switch]$NoShortcuts
+    [switch]$NoShortcuts,
+    [switch]$SkipVoice
 )
 
 # "Continue" عن قصد: في PowerShell 5.1 أي تحذير على stderr من أمر خارجي
@@ -150,6 +152,23 @@ if (-not $SkipModels) {
     }
 } else {
     Write-Note "سيبنا الموديلات، هتتحمل أول تشغيل."
+}
+
+# ----------------------------------------------------------------- voice ----
+if (-not $SkipVoice) {
+    Write-Step "بننزل الصوت العربي المحلي (61 ميجا، مرة واحدة)"
+    Push-Location $root
+    try {
+        & $venvPython -m abbas --install-voice
+        $voiceExit = $LASTEXITCODE
+    } finally {
+        Pop-Location
+    }
+    if ($voiceExit -ne 0) {
+        Write-Note "الصوت المحلي مش اتحمل. عباس هيشتغل بصوت ويندوز أو بالنت، وتقدر تجرب تاني: abbas --install-voice"
+    }
+} else {
+    Write-Note "سيبنا الصوت المحلي."
 }
 
 # ------------------------------------------------------------ shortcuts ----

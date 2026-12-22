@@ -38,6 +38,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--list-devices", action="store_true", help="اعرض أجهزة الصوت")
     parser.add_argument("--download-models", action="store_true", help="نزل موديلات Whisper دلوقتي")
     parser.add_argument("--make-icon", metavar="PATH", help="اكتب أيقونة .ico (بيستخدمها setup.ps1)")
+    parser.add_argument("--install-voice", action="store_true", help="نزل الصوت العربي المحلي (61 ميجا، مرة واحدة)")
+    parser.add_argument("--voice-status", action="store_true", help="اعرض صوت إيه متاح على الجهاز")
     parser.add_argument("--log-level", default="INFO", help="DEBUG / INFO / WARNING / ERROR")
     return parser
 
@@ -133,7 +135,7 @@ def main(argv: list[str] | None = None) -> int:
         modes = (
             args.selfcheck, args.text, args.ask, args.say, args.list_devices,
             args.download_models, args.make_icon, args.install_autostart,
-            args.remove_autostart,
+            args.remove_autostart, args.install_voice, args.voice_status,
         )
         if not any(modes):
             return 0
@@ -165,6 +167,28 @@ def main(argv: list[str] | None = None) -> int:
             print(f"بننزل موديل {size} ...")
             Transcriber(model_size=str(size), log=logger).load()
         print("تمام، الموديلات جاهزة.")
+        return 0
+
+    if args.install_voice:
+        from .tts import install_piper_voice
+
+        model = install_piper_voice(config, log=logger)
+        if model is None:
+            print("التنزيل فشل. جرّب تاني، أو نزّل الملف يدوي من rhasspy/piper-voices.")
+            return 1
+        config.set("tts.piper_voice", str(model))
+        config.save()
+        print("بعد كده: python -m abbas --set tts.engine=piper  لو عايز تلغي النت خالص")
+        return 0
+
+    if args.voice_status:
+        from .tts import describe_voices
+
+        report = describe_voices(config)
+        print(f"engine: {report['engine']}")
+        print(f"piper package: {'موجود' if report['piper_package'] else 'مش متسطب'}")
+        print(f"piper voice: {report['piper_model'] or 'مش متحمل (شغل --install-voice)'}")
+        print(f"sapi arabic voices: {', '.join(report['sapi_arabic']) if report['sapi_arabic'] else 'مفيش'}")
         return 0
 
     if args.make_icon:
