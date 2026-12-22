@@ -177,6 +177,12 @@ class Assistant:
                 self.log.warning("model preload failed: %s", exc)
 
         try:
+            restored = self.runner.restore_timers()
+            if restored and self.log is not None:
+                self.log.info("رجعت %d مؤقت كان لسه شغال", restored)
+        except Exception:
+            pass
+        try:
             self.mic.open()
         except Exception as exc:
             message = f"مش قادر أفتح المايك: {exc}\nشغل: abbas --selfcheck"

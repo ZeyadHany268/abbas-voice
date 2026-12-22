@@ -98,6 +98,7 @@ class ActionRunner:
         self.dry_run = dry_run
         self.platform = platform or sys.platform
         self._timers: list[threading.Timer] = []
+        self._timers_due: list[float] = []
         self._volume = None
 
     # -- entry point -----------------------------------------------------
@@ -112,6 +113,7 @@ class ActionRunner:
             "volume": self._volume_control,
             "screenshot": self._screenshot,
             "timer": self._timer,
+            "cancel_timer": self._cancel_timer,
             "time": self._time,
             "date": self._date,
             "media": self._media,
@@ -355,16 +357,83 @@ class ActionRunner:
         spoken = intent.extra.get("spoken_duration") or f"{int(seconds)} ثانية"
         if self.dry_run:
             return ActionResult(True, f"أعمل مؤقت {spoken}", detail="dry-run")
-        timer = threading.Timer(seconds, self._timer_fired, args=(spoken,))
+        self._arm_timer(seconds, spoken)
+        self._save_timers()
+        return ActionResult(True, f"تمام، هفكرك بعد {spoken}.")
+
+    def _arm_timer(self, seconds: float, spoken: str) -> None:
+        timer = threading.Timer(max(0.0, seconds), self._timer_fired, args=(spoken,))
         timer.daemon = True
         timer.start()
         self._timers.append(timer)
-        return ActionResult(True, f"تمام، هفكرك بعد {spoken}.")
+        self._timers_due.append(time.time() + max(0.0, seconds))
 
     def _timer_fired(self, spoken: str) -> None:
         self._beep()
         if self.speaker is not None:
             self.speaker.say(f"خلص المؤقت بتاع {spoken}.")
+        # forget the one that just went off, then rewrite the file
+        self._timers_due = sorted(self._timers_due)[1:]
+        self._save_timers()
+
+    def _cancel_timer(self, intent: Intent) -> ActionResult:  # noqa: ARG002
+        pending = len(self._timers)
+        for timer in self._timers:
+            timer.cancel()
+        self._timers.clear()
+        self._timers_due.clear()
+        self._save_timers()
+        if not pending:
+            return ActionResult(True, "مفيش مؤقت شغال أصلاً.")
+        return ActionResult(True, "قفلت المؤقت.")
+
+    # -- timers that survive a restart ------------------------------------
+    def _timers_path(self):
+        from .config import data_dir
+
+        return data_dir() / "timers.json"
+
+    def _save_timers(self) -> None:
+        import json
+
+        try:
+            path = self._timers_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            now = time.time()
+            path.write_text(
+                json.dumps(
+                    [{"left": round(due - now, 1)} for due in sorted(self._timers_due) if due > now - 1],
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    def restore_timers(self) -> int:
+        """Re-arm whatever was still pending when the app last closed."""
+        import json
+
+        try:
+            path = self._timers_path()
+            if not path.exists():
+                return 0
+            saved = json.loads(path.read_text(encoding="utf-8") or "[]")
+        except Exception:
+            return 0
+        restored = 0
+        for item in saved if isinstance(saved, list) else []:
+            try:
+                left = float(item.get("left", 0))
+            except (TypeError, ValueError, AttributeError):
+                continue
+            spoken = _short_duration(left)
+            if left <= 0:
+                self._timer_fired(spoken)
+            else:
+                self._arm_timer(left, spoken)
+            restored += 1
+        return restored
 
     def _time(self, intent: Intent) -> ActionResult:
         return ActionResult(True, clock_words())
@@ -433,3 +502,15 @@ class ActionRunner:
         for timer in self._timers:
             timer.cancel()
         self._timers.clear()
+
+
+def _short_duration(seconds: float) -> str:
+    """How to say a remaining time out loud."""
+    seconds = int(max(1, round(seconds)))
+    if seconds < 90:
+        return f"{seconds} ثانية"
+    minutes = round(seconds / 60)
+    if minutes < 60:
+        return "دقيقة" if minutes == 1 else f"{minutes} دقيقة"
+    hours = round(seconds / 3600)
+    return "ساعة" if hours == 1 else f"{hours} ساعة"

@@ -20,7 +20,7 @@ __all__ = ["Intent", "parse", "describe_kinds", "KINDS"]
 
 KINDS = (
     "open_app", "open_site", "search_web", "search_site", "type_text",
-    "run_command", "volume", "screenshot", "timer", "time", "date", "media",
+    "run_command", "volume", "screenshot", "timer", "cancel_timer", "time", "date", "media",
     "lock", "shutdown", "restart", "delete", "send", "stop", "help",
     "greeting", "repeat", "ask",
 )
@@ -304,6 +304,12 @@ def parse(text: str) -> Intent:
         return volume
 
     # 6. timers -----------------------------------------------------------
+    cancel_phrases = ("الغي المؤقت", "الغى المؤقت", "الغي التنبيه", "الغى التنبيه",
+                      "الغي المنبه", "الغى المنبه", "وقف المؤقت", "قفل المؤقت",
+                      "الغي التايمر", "cancel timer")
+    if any(normalize(p) in norm for p in cancel_phrases):
+        return Intent("cancel_timer", raw=raw)
+
     timer_triggers = ("نبهني", "فكرني", "ذكرني", "نبه", "مؤقت", "موقت", "timer", "remind", "بعد")
     if any(normalize(k) in norm for k in timer_triggers):
         seconds, unit, spoken = _duration_seconds(norm)

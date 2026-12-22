@@ -118,3 +118,43 @@ class HelperTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TimerTests(unittest.TestCase):
+    def _runner(self, tmpdir):
+        runner = ActionRunner(Config({}), speaker=None, dry_run=False)
+        runner._timers_path = lambda: Path(tmpdir) / "timers.json"
+        return runner
+
+    def test_a_timer_is_written_down_and_restored(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = self._runner(tmp)
+            runner._timer(Intent("timer", number=600, extra={"spoken_duration": "عشر دقايق"}))
+            self.assertTrue((Path(tmp) / "timers.json").exists())
+            self.assertEqual(len(runner._timers), 1)
+
+            fresh = self._runner(tmp)
+            self.assertEqual(fresh.restore_timers(), 1)
+            self.assertEqual(len(fresh._timers), 1)
+            fresh.cancel_timers()
+
+    def test_cancel_stops_everything_and_clears_the_file(self):
+        import json
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = self._runner(tmp)
+            runner._timer(Intent("timer", number=600, extra={"spoken_duration": "عشر دقايق"}))
+            result = runner._cancel_timer(Intent("cancel_timer"))
+            self.assertTrue(result.ok)
+            self.assertEqual(runner._timers, [])
+            self.assertEqual(json.loads((Path(tmp) / "timers.json").read_text()), [])
+
+    def test_cancelling_with_nothing_pending_says_so(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = self._runner(tmp)
+            self.assertIn("مفيش", runner._cancel_timer(Intent("cancel_timer")).spoken)
