@@ -115,8 +115,15 @@ class Assistant:
         self.speaker = speaker if speaker is not None else Speaker(config, log=log)
         self.runner = ActionRunner(config, speaker=None, log=log, dry_run=dry_run)
 
+        # One model, one transcript. The old design used tiny to spot the name
+        # and then re-ran the same audio through the big model, which doubled
+        # the work and added a whole failure mode: on real Egyptian Arabic tiny
+        # writes things like "ورسفة في الهاتف" for a plain sentence, so the
+        # name was never seen and nothing happened. The command model now does
+        # both jobs, and when the two settings are equal they share one
+        # instance instead of loading the weights twice.
         self.wake_stt = Transcriber(
-            model_size=str(config.get("stt.wake_model", "tiny") or "tiny"),
+            model_size=str(config.get("stt.wake_model", "small") or "small"),
             compute_type=str(config.get("stt.compute_type", "int8") or "int8"),
             language=str(config.get("stt.language", "ar") or "ar"),
             beam_size=1,
@@ -135,6 +142,10 @@ class Assistant:
             log_prob_threshold=_optional_float(config.get("stt.log_prob_threshold", "")),
             log=log,
         )
+
+        if self.wake_stt.model_size == self.command_stt.model_size:
+            # same weights, one load
+            self.wake_stt = self.command_stt
 
         guarded = _MicAwareSpeaker(self, self.speaker)
         self.runner.speaker = guarded
@@ -211,7 +222,11 @@ class Assistant:
         if not heard:
             return
         match = self.matcher.check(heard)
-        if not match.matched and self.matcher.name_first(heard):
+        if (
+            not match.matched
+            and self.wake_stt is not self.command_stt
+            and self.matcher.name_first(heard)
+        ):
             # The tiny model heard the name but garbled what came after it.
             # Decide with the accurate model before ignoring the user.
             accurate = self.command_stt.transcribe(audio)
@@ -230,10 +245,22 @@ class Assistant:
         # are not the user talking
         self.mic.drop_pending()
         if match.command:
-            # The tiny model only had to spot the name; transcribe the same
-            # audio again with the command model so the words are accurate.
+            if self.wake_stt is self.command_stt:
+                # the transcript we just made is already the good one, and the
+                # matcher has already cut the greeting and the name off the
+                # front, so the brain sees "افتح يوتيوب" and not "صباح الخير
+                # يا عباس افتح يوتيوب"
+                self.handle(match.command)
+                return
+            # two different models: the small one only had to spot the name, so
+            # transcribe the same audio again for accurate words, then cut the
+            # greeting and the name off that version too
             accurate = self.command_stt.transcribe(audio)
-            self.handle(accurate or match.command)
+            again = self.matcher.check(accurate) if accurate else None
+            if again is not None and again.matched and again.command:
+                self.handle(again.command)
+            else:
+                self.handle(accurate or match.command)
             return
 
         self._say_ack()

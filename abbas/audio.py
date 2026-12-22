@@ -87,6 +87,23 @@ class EnergyVAD:
     def _threshold(self) -> float:
         return max(self.config.min_rms, self._noise_floor * self.config.threshold_factor)
 
+    def _learn_room(self, rms: float) -> None:
+        """Track the quietest the room gets, not its average.
+
+        The old average-based floor had a fatal flaw: speak during the first
+        half second, which is exactly what somebody does when the assistant
+        starts, and the average rises to speech level. The bar then sits 2.8x
+        above his own voice and he is deaf until it slowly decays. A minimum
+        cannot be poisoned by speech, and it still follows a room that gets
+        noisier, because it leaks upwards very slowly.
+        """
+        if self._noise_floor <= 0 or rms < self._noise_floor:
+            self._noise_floor = rms
+        else:
+            self._noise_floor += (rms - self._noise_floor) * 0.0005
+        if self._noise_floor < 1e-5:
+            self._noise_floor = 1e-5
+
     def push(self, frame: np.ndarray) -> str:
         if frame.size == 0:
             return "silence"
@@ -96,14 +113,10 @@ class EnergyVAD:
         silence_needed = int(self.config.silence_ms / self.config.frame_ms)
 
         if not self._speaking:
-            alpha = self.config.noise_floor_alpha
+            self._learn_room(rms)
             if self._warmup < self.config.warmup_frames:
-                # learn the room before judging it: a steady loud room would
-                # otherwise look like speech on the very first frames
                 self._warmup += 1
-                self._noise_floor = (1 - alpha) * self._noise_floor + alpha * rms
                 return "silence"
-            self._noise_floor = (1 - alpha) * self._noise_floor + alpha * rms
             self._preroll.append(frame)
             if len(self._preroll) > self.config.preroll_frames:
                 self._preroll.pop(0)

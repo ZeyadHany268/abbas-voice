@@ -17,6 +17,7 @@ APP_NAME = "Abbas"
 
 DEFAULTS: dict[str, Any] = {
     "wake": {
+        "phrases": ["عباس", "يا عباس", "فوق يا عباس", "بت يا بوسي"],
         # The word you call him by. Say it alone ("عباس") or put it in front of
         # the command ("عباس افتح يوتيوب"). Anywhere else in a sentence it is
         # ignored, which is what keeps normal talk from waking him.
@@ -28,7 +29,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "stt": {
         "model": "small",
-        "wake_model": "tiny",
+        "wake_model": "small",
         "language": "ar",
         "compute_type": "int8",
         "no_speech_threshold": 1.0,

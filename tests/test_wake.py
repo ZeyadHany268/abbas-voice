@@ -5,6 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from abbas.config import Config  # noqa: E402
+from abbas.config import Config  # noqa: E402
 from abbas.wake import WakeMatcher, match  # noqa: E402
 
 SHOULD_FIRE = (
@@ -47,6 +48,35 @@ SHOULD_NOT_FIRE = (
     "عباس معايا في الشغل",
     "عباس في الكلية النهارده",
 )
+
+
+class PhraseTests(unittest.TestCase):
+    def test_every_phrase_in_the_list_wakes_him(self):
+        for phrase in ("عباس", "يا عباس", "فوق يا عباس", "بت يا بوسي"):
+            with self.subTest(phrase=phrase):
+                self.assertTrue(match(phrase).matched)
+
+    def test_a_phrase_can_carry_a_command(self):
+        result = match("بت يا بوسي افتح يوتيوب")
+        self.assertTrue(result.matched)
+        self.assertEqual(result.command, "افتح يوتيوب")
+
+    def test_a_misheard_word_inside_the_phrase_still_works(self):
+        # what the model actually wrote when the recording was played back
+        self.assertTrue(match("فوق يا عبست").matched)
+        self.assertTrue(match("بت يا بوسي").matched)
+
+    def test_ordinary_talk_with_a_phrase_inside_stays_asleep(self):
+        for phrase in ("امبارح فوق يا عباس كنا بنتكلم", "قلت لبت يا بوسي حاجة"):
+            with self.subTest(phrase=phrase):
+                self.assertFalse(match(phrase).matched)
+
+    def test_the_list_can_be_replaced_from_config(self):
+        config = Config({"wake": {"phrases": "يا صاحبي|يلا يا عباس"}})
+        matcher = WakeMatcher(config)
+        self.assertTrue(matcher.check("يا صاحبي افتح يوتيوب").matched)
+        self.assertTrue(matcher.check("يلا يا عباس").matched)
+        self.assertFalse(matcher.check("فوق يا عباس").matched)
 
 
 class WakeMatchTests(unittest.TestCase):
