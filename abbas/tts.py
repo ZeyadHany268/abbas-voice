@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import importlib.util
+import os
 import socket
 import ssl
 import threading
@@ -201,11 +202,27 @@ def diagnose(config: Config, log=None) -> list[tuple[str, bool, str]]:
     except Exception as exc:
         steps.append(("TLS certificate", False, str(exc)))
 
+    edge_path = None
     try:
-        path = speaker._synth_edge_file(phrase)
-        steps.append(("edge-tts (websocket)", True, f"{path.stat().st_size} bytes"))
+        edge_path = speaker._synth_edge_file(phrase)
+        steps.append(("edge-tts (websocket)", True, f"{edge_path.stat().st_size} bytes"))
     except Exception as exc:
         steps.append(("edge-tts (websocket)", False, f"{type(exc).__name__}: {exc}"))
+
+    # Audio arriving is only half the story: if the mp3 cannot be decoded,
+    # the voice you hear is the offline one even though edge "worked".
+    if edge_path is not None:
+        try:
+            import soundfile as sf
+
+            sf.read(str(edge_path), dtype="float32")
+            steps.append(("mp3 decode (soundfile)", True, "تمام"))
+        except Exception as exc:
+            steps.append((
+                "mp3 decode (soundfile)",
+                False,
+                f"{type(exc).__name__}: {exc}  <-- ده اللي بيرميك على الصوت المحلي",
+            ))
 
     if speaker.azure_key:
         try:
@@ -275,6 +292,7 @@ class Speaker:
         self._warned_text_only = False
         self._piper = None
         self._piper_checked = False
+        self.last_engine = ""
         self._sapi_voice = None
         self._sapi_checked = False
 
@@ -357,21 +375,27 @@ class Speaker:
         order = {
             # auto: the nice Microsoft voice if the network allows it, then
             # Azure's REST version of the same voices, then offline.
-            "auto": (self._speak_edge, self._speak_azure, self._speak_piper, self._speak_sapi),
-            "edge": (self._speak_edge, self._speak_azure, self._speak_piper, self._speak_sapi),
-            "azure": (self._speak_azure, self._speak_gtts, self._speak_piper, self._speak_sapi),
-            "gtts": (self._speak_gtts, self._speak_piper, self._speak_sapi),
-            "piper": (self._speak_piper, self._speak_sapi),
-            "sapi": (self._speak_sapi, self._speak_piper),
-        }.get(self.engine, (self._speak_piper, self._speak_sapi))
+            "auto": ("edge", "azure", "piper", "sapi"),
+            "edge": ("edge", "azure", "piper", "sapi"),
+            "azure": ("azure", "gtts", "piper", "sapi"),
+            "gtts": ("gtts", "piper", "sapi"),
+            "piper": ("piper", "sapi"),
+            "sapi": ("sapi", "piper"),
+        }.get(self.engine, ("piper", "sapi"))
 
-        for step in order:
+        for name in order:
+            step = getattr(self, f"_speak_{name}", None)
+            if step is None:
+                continue
             try:
                 if step(text):
+                    self.last_engine = name
+                    if self.log is not None:
+                        self.log.info("اتكلم بصوت: %s", name)
                     return True
             except Exception as exc:
                 if self.log is not None:
-                    self.log.warning("tts %s failed: %s", getattr(step, "__name__", step), exc)
+                    self.log.warning("tts %s failed: %s", name, exc)
         return False
 
     # -- edge (network) --------------------------------------------------
@@ -458,13 +482,13 @@ class Speaker:
         try:
             path = self._synth_azure_file(text)
             self._play_file(path)
+            self._recovered("azure")
             return True
         except Exception as exc:
             self._azure_down_until = self._trip("azure")
             if self.log is not None:
                 self.log.warning("azure tts فشل (%s)", exc)
             return False
-        self._recovered("azure")
 
     # -- gTTS (free, no key, plain HTTPS) ---------------------------------
     def _gtts_cache_path(self, text: str) -> Path:
@@ -488,13 +512,13 @@ class Speaker:
         try:
             path = self._synth_gtts_file(text)
             self._play_file(path)
+            self._recovered("gtts")
             return True
         except Exception as exc:
             self._gtts_down_until = self._trip("gtts")
             if self.log is not None:
                 self.log.warning("gtts فشل (%s)", exc)
             return False
-        self._recovered("gtts")
 
     # -- piper (offline) -------------------------------------------------
     def _load_piper(self):
@@ -568,12 +592,56 @@ class Speaker:
 
     # -- audio out -------------------------------------------------------
     def _play_file(self, path: Path) -> None:
+        """Play an mp3 with the first method that works.
+
+        ``soundfile`` needs a libsndfile built with mp3 support. On some
+        Windows installs it has none, and then every network engine looks
+        broken while its audio arrives perfectly - the old code counted that
+        as an edge-tts failure and fell back to the offline voice. Windows'
+        own MCI player decodes mp3 with no extra packages, so it is tried
+        second.
+        """
+        errors: list[str] = []
+        for method in (self._play_with_soundfile, self._play_with_windows_mci):
+            try:
+                method(path)
+                return
+            except Exception as exc:
+                errors.append(f"{getattr(method, '__name__', method)}: {exc}")
+        raise RuntimeError(" | ".join(errors))
+
+    def _play_with_soundfile(self, path: Path) -> None:
         import soundfile as sf
 
         data, samplerate = sf.read(str(path), dtype="float32")
         if getattr(data, "ndim", 1) > 1:
             data = data.mean(axis=1)
         self._play_impl(data, samplerate)
+
+    def _play_with_windows_mci(self, path: Path) -> None:
+        if os.name != "nt":
+            raise RuntimeError("MCI على ويندوز بس")
+        import ctypes
+
+        winmm = ctypes.windll.winmm
+        alias = "abbas%d" % (int(time.monotonic() * 1000) % 1000000)
+
+        def mci(command: str) -> None:
+            buffer = ctypes.create_unicode_buffer(512)
+            code = winmm.mciSendStringW(command, buffer, 512, None)
+            if code:
+                message = ctypes.create_unicode_buffer(512)
+                winmm.mciGetErrorStringW(code, message, 512)
+                raise RuntimeError(message.value or f"MCI error {code}")
+
+        try:
+            mci(f'open "{path}" type mpegvideo alias {alias}')
+            mci(f"play {alias} wait")
+        finally:
+            try:
+                mci(f"close {alias}")
+            except Exception:
+                pass
 
     def _play_audio(self, samples, samplerate: int) -> None:
         import sounddevice as sd

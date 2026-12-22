@@ -138,6 +138,49 @@ class NetworkEngineTests(unittest.TestCase):
         self.assertTrue(sp._speak_azure("أهلاً"))
 
 
+class PlaybackTests(unittest.TestCase):
+    def test_playback_falls_back_to_windows_mci(self):
+        sp = speaker("edge")
+        played = []
+
+        def broken_soundfile(path):
+            raise RuntimeError("LibsndfileError: Format not recognised")
+
+        sp._play_with_soundfile = broken_soundfile
+        sp._play_with_windows_mci = lambda path: played.append(str(path))
+        with mock.patch.object(tts, "cache_dir", lambda: Path(tempfile.gettempdir())):
+            sp._play_file(Path("/tmp/x.mp3"))
+        self.assertEqual(len(played), 1)
+
+    def test_playback_raises_when_every_method_fails(self):
+        sp = speaker("edge")
+        sp._play_with_soundfile = lambda path: (_ for _ in ()).throw(RuntimeError("no mp3"))
+        sp._play_with_windows_mci = lambda path: (_ for _ in ()).throw(RuntimeError("no mci"))
+        with self.assertRaises(RuntimeError):
+            sp._play_file(Path("/tmp/x.mp3"))
+
+    def test_the_engine_that_spoke_is_recorded(self):
+        sp = speaker("edge")
+        sp._edge_synth = lambda text: Path("/tmp/x.mp3")
+        sp._play_file = lambda path: None
+        sp.say("أهلاً")
+        self.assertEqual(sp.last_engine, "edge")
+
+    def test_a_failed_edge_is_reported_as_piper(self):
+        sp = speaker("edge")
+
+        def broken(text):
+            raise OSError("no net")
+
+        def piper_ok(text):
+            return True
+
+        sp._edge_synth = broken
+        sp._speak_piper = piper_ok
+        sp.say("أهلاً")
+        self.assertEqual(sp.last_engine, "piper")
+
+
 class BackoffTests(unittest.TestCase):
     def test_backoff_starts_short_and_grows(self):
         sp = speaker("auto")

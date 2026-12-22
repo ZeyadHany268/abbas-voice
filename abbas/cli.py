@@ -196,6 +196,13 @@ def main(argv: list[str] | None = None) -> int:
             if not ok:
                 problems += 1
         print()
+        print("دلوقتي هتسمع جملة واحدة من المحرك اللي هيشتغل فعلاً:")
+        from .tts import Speaker
+
+        speaker = Speaker(config, log=logger)
+        speaker.say("أهلاً يا زياد، أنا عباس")
+        print(f"الصوت اللي اتكلم: {speaker.last_engine or 'مفيش صوت'}")
+        print()
         print("لو edge فشل و Azure مفيش مفتاح، شوف docs/TROUBLESHOOTING.md قسم الصوت.")
         return 0 if problems == 0 else 1
 
@@ -220,7 +227,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.say:
         from .tts import Speaker
 
-        Speaker(config, log=logger).say(args.say)
+        speaker = Speaker(config, log=logger)
+        speaker.say(args.say)
+        print(f"الصوت: {speaker.last_engine or 'مفيش صوت'}")
         return 0
 
     if args.ask:
