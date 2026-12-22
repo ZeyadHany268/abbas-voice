@@ -32,10 +32,11 @@ class VadConfig:
     frame_ms: int = 30
     min_rms: float = 0.006
     threshold_factor: float = 2.8
-    # six frames (180 ms) of sound before we call it speech: a beep from the
-    # speakers is 90 ms, and three frames of echo used to be enough to open a
-    # segment that then closed 600 ms later with nothing in it
+    # Sound before we call it speech. Six of the last eight frames is 180 ms of
+    # a 240 ms window: a 90 ms beep from the speakers can never fill that, and
+    # one quiet frame in the middle of a word does not spoil it either.
     speech_start_frames: int = 6
+    speech_window_frames: int = 8
     silence_ms: int = 600
     max_utterance_seconds: float = 15.0
     min_speech_seconds: float = 0.25
@@ -71,6 +72,7 @@ class EnergyVAD:
         warmup = self._warmup if keep_room else 0
         self._speaking = False
         self._speech_frames = 0
+        self._loud_history: list[bool] = []
         self._silence_frames = 0
         self._noise_floor = noise_floor
         self._frames: list[np.ndarray] = []
@@ -105,17 +107,18 @@ class EnergyVAD:
             self._preroll.append(frame)
             if len(self._preroll) > self.config.preroll_frames:
                 self._preroll.pop(0)
-            if loud:
-                self._speech_frames += 1
-                if self._speech_frames >= self.config.speech_start_frames:
-                    self._speaking = True
-                    self._silence_frames = 0
-                    self._frames = list(self._preroll)
-                    self._preroll = []
-                    self.utterance = None
-                    return "start"
-            else:
-                self._speech_frames = 0
+            self._loud_history.append(loud)
+            if len(self._loud_history) > self.config.speech_window_frames:
+                self._loud_history.pop(0)
+            self._speech_frames = sum(1 for item in self._loud_history if item)
+            if self._speech_frames >= self.config.speech_start_frames:
+                self._speaking = True
+                self._silence_frames = 0
+                self._loud_history = []
+                self._frames = list(self._preroll)
+                self._preroll = []
+                self.utterance = None
+                return "start"
             return "silence"
 
         self._frames.append(frame)
@@ -134,6 +137,7 @@ class EnergyVAD:
         self._speaking = False
         self._frames = []
         self._speech_frames = 0
+        self._loud_history = []
         self._silence_frames = 0
         if not frames:
             return None

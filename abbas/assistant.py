@@ -90,6 +90,12 @@ class Assistant:
             silence_ms=int(config.get("behavior.silence_ms", 600) or 600),
             max_utterance_seconds=float(config.get("behavior.max_utterance_seconds", 15) or 15),
             min_speech_seconds=float(config.get("behavior.min_speech_ms", 250) or 250) / 1000.0,
+            min_rms=float(config.get("behavior.min_rms", 0.006) or 0.006),
+            threshold_factor=float(config.get("behavior.threshold_factor", 2.8) or 2.8),
+            speech_start_frames=max(
+                2,
+                int(float(config.get("behavior.speech_start_ms", 180) or 180) / VadConfig().frame_ms),
+            ),
         )
         from .audio import resolve_input_device
 
@@ -185,6 +191,10 @@ class Assistant:
             return
 
         heard = self.wake_stt.transcribe(audio)
+        if self.log is not None:
+            # one line per captured sound: this is how we find out whether the
+            # microphone is opening at all, and what tiny heard when it did
+            self.log.info("سمعت %r (مقطع %.2f ثانية)", heard, len(audio) / 16000)
         if not heard:
             return
         match = self.matcher.check(heard)
