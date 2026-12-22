@@ -40,6 +40,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--make-icon", metavar="PATH", help="اكتب أيقونة .ico (بيستخدمها setup.ps1)")
     parser.add_argument("--install-voice", action="store_true", help="نزل الصوت العربي المحلي (61 ميجا، مرة واحدة)")
     parser.add_argument("--voice-status", action="store_true", help="اعرض صوت إيه متاح على الجهاز")
+    parser.add_argument("--test-voice", action="store_true", help="اختبر كل محركات الصوت ووريني فين المشكلة")
     parser.add_argument("--log-level", default="INFO", help="DEBUG / INFO / WARNING / ERROR")
     return parser
 
@@ -138,6 +139,7 @@ def main(argv: list[str] | None = None) -> int:
             args.selfcheck, args.text, args.ask, args.say, args.list_devices,
             args.download_models, args.make_icon, args.install_autostart,
             args.remove_autostart, args.install_voice, args.voice_status,
+            args.test_voice,
         )
         if not any(modes):
             return 0
@@ -182,6 +184,20 @@ def main(argv: list[str] | None = None) -> int:
         config.save()
         print("بعد كده: python -m abbas --set tts.engine=piper  لو عايز تلغي النت خالص")
         return 0
+
+    if args.test_voice:
+        from .tts import diagnose
+
+        print("بختبر الصوت خطوة خطوة:\n")
+        problems = 0
+        for label, ok, detail in diagnose(config, log=logger):
+            mark = "OK  " if ok else "FAIL"
+            print(f"  [{mark}] {label}: {detail}")
+            if not ok:
+                problems += 1
+        print()
+        print("لو edge فشل و Azure مفيش مفتاح، شوف docs/TROUBLESHOOTING.md قسم الصوت.")
+        return 0 if problems == 0 else 1
 
     if args.voice_status:
         from .tts import describe_voices

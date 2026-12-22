@@ -21,7 +21,12 @@
     "edge_cooldown_seconds": 900,
     "piper_voice": "",
     "piper_length_scale": 1.0,
-    "sapi_voice": ""
+    "sapi_voice": "",
+    "azure_key": "",
+    "azure_region": "westeurope",
+    "azure_voice": "",
+    "gtts_lang": "ar",
+    "http_timeout_seconds": 6
   },
   "llm": {
     "provider": "none",

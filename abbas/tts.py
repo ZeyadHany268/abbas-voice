@@ -20,6 +20,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import importlib.util
+import socket
+import ssl
 import threading
 import time
 import urllib.request
@@ -49,6 +51,16 @@ PIPER_FILES = (
 
 # "TTS_MS_AR-EG_SALMA_11.0" / "Microsoft Naayf" / ...
 ARABIC_SAPI_HINTS = ("ar-", "arabic", "عربي", "naayf", "hamed", "salma", "hoda", "shakir")
+
+
+def _xml_escape(text: str) -> str:
+    return (
+        text.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("'", "&apos;")
+        .replace('"', "&quot;")
+    )
 
 
 def cache_dir() -> Path:
@@ -150,6 +162,73 @@ def describe_voices(config: Config) -> dict:
     }
 
 
+def diagnose(config: Config, log=None) -> list[tuple[str, bool, str]]:
+    """Walk the whole voice path and report where it breaks.
+
+    This is what answers "why is there no sound on this network": DNS, TCP,
+    the TLS certificate issuer (an antivirus that intercepts TLS breaks
+    websockets), then one real synthesis attempt per engine.
+    """
+    steps: list[tuple[str, bool, str]] = []
+    speaker = Speaker(config, log=log)
+    phrase = "أهلاً"
+
+    host = "speech.platform.bing.com"
+    try:
+        address = socket.gethostbyname(host)
+        steps.append((f"DNS {host}", True, address))
+    except Exception as exc:
+        steps.append((f"DNS {host}", False, str(exc)))
+
+    try:
+        with socket.create_connection((host, 443), timeout=6):
+            steps.append(("TCP 443", True, "متصل"))
+    except Exception as exc:
+        steps.append(("TCP 443", False, str(exc)))
+
+    try:
+        context = ssl.create_default_context()
+        with socket.create_connection((host, 443), timeout=6) as raw:
+            with context.wrap_socket(raw, server_hostname=host) as secure:
+                cert = secure.getpeercert() or {}
+                issuer = dict(entry[0] for entry in cert.get("issuer", ())).get("organizationName", "?")
+        genuine = "microsoft" in issuer.lower()
+        steps.append((
+            "TLS certificate",
+            genuine,
+            f"issuer: {issuer}" + ("" if genuine else "  <-- something is intercepting TLS"),
+        ))
+    except Exception as exc:
+        steps.append(("TLS certificate", False, str(exc)))
+
+    try:
+        path = speaker._synth_edge_file(phrase)
+        steps.append(("edge-tts (websocket)", True, f"{path.stat().st_size} bytes"))
+    except Exception as exc:
+        steps.append(("edge-tts (websocket)", False, f"{type(exc).__name__}: {exc}"))
+
+    if speaker.azure_key:
+        try:
+            path = speaker._synth_azure_file(phrase)
+            steps.append(("Azure Speech (https)", True, f"{path.stat().st_size} bytes"))
+        except Exception as exc:
+            steps.append(("Azure Speech (https)", False, f"{type(exc).__name__}: {exc}"))
+    else:
+        steps.append(("Azure Speech (https)", False, "مفيش مفتاح (tts.azure_key)"))
+
+    try:
+        path = speaker._synth_gtts_file(phrase)
+        steps.append(("gTTS (https, no key)", True, f"{path.stat().st_size} bytes"))
+    except Exception as exc:
+        steps.append(("gTTS (https, no key)", False, f"{type(exc).__name__}: {exc}"))
+
+    model = piper_model_path(config)
+    steps.append(("Piper (offline)", bool(model), str(model) if model else "شغل: abbas --install-voice"))
+    arabic = [name for _, name in _arabic_sapi_voices()]
+    steps.append(("SAPI عربي", bool(arabic), "، ".join(arabic) if arabic else "مفيش صوت عربي في ويندوز"))
+    return steps
+
+
 class NullSpeaker:
     """Used in text mode and in tests: prints instead of speaking."""
 
@@ -181,8 +260,16 @@ class Speaker:
         self.edge_timeout = float(config.get("tts.edge_timeout_seconds", 4) or 4)
         self.edge_cooldown = float(config.get("tts.edge_cooldown_seconds", 900) or 900)
 
+        self.azure_key = str(config.get("tts.azure_key") or "").strip()
+        self.azure_region = str(config.get("tts.azure_region") or "").strip() or "westeurope"
+        self.azure_voice = str(config.get("tts.azure_voice") or "") or self.voice
+        self.http_timeout = float(config.get("tts.http_timeout_seconds", 6) or 6)
+        self.gtts_lang = str(config.get("tts.gtts_lang", "ar") or "ar")
+
         self._lock = threading.Lock()
         self._edge_down_until = 0.0
+        self._azure_down_until = 0.0
+        self._gtts_down_until = 0.0
         self._edge_tried = False
         self._warned_text_only = False
         self._piper = None
@@ -253,8 +340,12 @@ class Speaker:
     # -- the chain -------------------------------------------------------
     def _speak(self, text: str) -> bool:
         order = {
-            "auto": (self._speak_edge, self._speak_piper, self._speak_sapi),
-            "edge": (self._speak_edge, self._speak_piper, self._speak_sapi),
+            # auto: the nice Microsoft voice if the network allows it, then
+            # Azure's REST version of the same voices, then offline.
+            "auto": (self._speak_edge, self._speak_azure, self._speak_piper, self._speak_sapi),
+            "edge": (self._speak_edge, self._speak_azure, self._speak_piper, self._speak_sapi),
+            "azure": (self._speak_azure, self._speak_gtts, self._speak_piper, self._speak_sapi),
+            "gtts": (self._speak_gtts, self._speak_piper, self._speak_sapi),
             "piper": (self._speak_piper, self._speak_sapi),
             "sapi": (self._speak_sapi, self._speak_piper),
         }.get(self.engine, (self._speak_piper, self._speak_sapi))
@@ -313,6 +404,79 @@ class Speaker:
                 self.log.warning("مش قادر أشغل الصوت: %s", exc)
             return False
         return True
+
+    # -- Azure Speech (same Egyptian voices, plain HTTPS) ------------------
+    def _azure_cache_path(self, text: str) -> Path:
+        key = hashlib.sha1(f"azure|{self.azure_voice}|{text}".encode("utf-8")).hexdigest()
+        return cache_dir() / f"{key}.mp3"
+
+    def _synth_azure_file(self, text: str) -> Path:
+        if not self.azure_key:
+            raise RuntimeError("مفيش مفتاح Azure (tts.azure_key)")
+        path = self._azure_cache_path(text)
+        if self.use_cache and path.exists() and path.stat().st_size > 0:
+            return path
+        ssml = (
+            "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='ar-EG'>"
+            f"<voice name='{self.azure_voice}'>{_xml_escape(text)}</voice></speak>"
+        )
+        request = urllib.request.Request(
+            f"https://{self.azure_region}.tts.speech.microsoft.com/cognitiveservices/v1",
+            data=ssml.encode("utf-8"),
+            method="POST",
+        )
+        request.add_header("Ocp-Apim-Subscription-Key", self.azure_key)
+        request.add_header("Content-Type", "application/ssml+xml")
+        request.add_header("X-Microsoft-OutputFormat", "audio-24khz-48kbitrate-mono-mp3")
+        request.add_header("User-Agent", "abbas")
+        with urllib.request.urlopen(request, timeout=self.http_timeout) as response:
+            audio = response.read()
+        if len(audio) < 500:
+            raise RuntimeError("Azure رجع صوت فاضي")
+        path.write_bytes(audio)
+        return path
+
+    def _speak_azure(self, text: str) -> bool:
+        if not self.azure_key or time.monotonic() < self._azure_down_until:
+            return False
+        try:
+            path = self._synth_azure_file(text)
+            self._play_file(path)
+            return True
+        except Exception as exc:
+            self._azure_down_until = time.monotonic() + self.edge_cooldown
+            if self.log is not None:
+                self.log.warning("azure tts فشل (%s)", exc)
+            return False
+
+    # -- gTTS (free, no key, plain HTTPS) ---------------------------------
+    def _gtts_cache_path(self, text: str) -> Path:
+        key = hashlib.sha1(f"gtts|{self.gtts_lang}|{text}".encode("utf-8")).hexdigest()
+        return cache_dir() / f"{key}.mp3"
+
+    def _synth_gtts_file(self, text: str) -> Path:
+        from gtts import gTTS
+
+        path = self._gtts_cache_path(text)
+        if self.use_cache and path.exists() and path.stat().st_size > 0:
+            return path
+        gTTS(text=text, lang=self.gtts_lang).save(str(path))
+        if not path.exists() or path.stat().st_size < 500:
+            raise RuntimeError("gTTS رجع صوت فاضي")
+        return path
+
+    def _speak_gtts(self, text: str) -> bool:
+        if time.monotonic() < self._gtts_down_until:
+            return False
+        try:
+            path = self._synth_gtts_file(text)
+            self._play_file(path)
+            return True
+        except Exception as exc:
+            self._gtts_down_until = time.monotonic() + self.edge_cooldown
+            if self.log is not None:
+                self.log.warning("gtts فشل (%s)", exc)
+            return False
 
     # -- piper (offline) -------------------------------------------------
     def _load_piper(self):

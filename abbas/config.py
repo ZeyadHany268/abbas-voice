@@ -53,6 +53,11 @@ DEFAULTS: dict[str, Any] = {
         "piper_voice": "",
         "piper_length_scale": 1.0,
         "sapi_voice": "",
+        "azure_key": "",
+        "azure_region": "westeurope",
+        "azure_voice": "",
+        "gtts_lang": "ar",
+        "http_timeout_seconds": 6,
     },
     "llm": {
         "provider": "none",
@@ -217,7 +222,7 @@ class Config:
         model = str(self.get("stt.model", ""))
         if model not in {"tiny", "base", "small", "medium", "large-v3", "distil-large-v3"}:
             issues.append(f"stt.model مش معروف: {model}")
-        if self.get("tts.engine") not in {"auto", "edge", "piper", "sapi", "none"}:
+        if self.get("tts.engine") not in {"auto", "edge", "azure", "gtts", "piper", "sapi", "none"}:
             issues.append(f"tts.engine مش معروف: {self.get('tts.engine')}")
         provider = str(self.get("llm.provider", "none"))
         if provider not in {"none", *LLM_PRESETS}:

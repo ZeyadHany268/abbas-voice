@@ -93,6 +93,51 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(calls["edge"], 0)
 
 
+class NetworkEngineTests(unittest.TestCase):
+    def test_azure_without_a_key_falls_through_to_the_next_engine(self):
+        sp = speaker("azure")
+
+        def no_network(text):
+            raise OSError("offline")
+
+        sp._synth_gtts_file = no_network
+        with mock.patch.object(tts, "voices_dir", lambda: Path(tempfile.gettempdir()) / "no-such-voices"):
+            with redirect_stdout(io.StringIO()):
+                sp.say("أهلاً")
+        # no azure key, no gtts, no piper, no sapi: nothing played, nothing crashed
+        self.assertEqual(sp._play_impl.played, [])
+
+    def test_azure_request_needs_a_key(self):
+        sp = speaker("azure")
+        with self.assertRaises(RuntimeError):
+            sp._synth_azure_file("أهلاً")
+
+    def test_gtts_failure_trips_its_own_breaker(self):
+        sp = speaker("gtts")
+        calls = {"n": 0}
+
+        def boom(text):
+            calls["n"] += 1
+            raise OSError("blocked")
+
+        sp._synth_gtts_file = boom
+        with mock.patch.object(tts, "voices_dir", lambda: Path(tempfile.gettempdir()) / "no-such-voices"):
+            with redirect_stdout(io.StringIO()):
+                sp.say("أول")
+                sp.say("تاني")
+        self.assertEqual(calls["n"], 1)
+        self.assertGreater(sp._gtts_down_until, 0)
+
+    def test_edge_breaker_does_not_block_azure(self):
+        sp = speaker("auto")
+        sp.azure_key = "k"
+        sp._edge_down_until = float("inf")
+        played = sp._play_impl.played
+        sp._synth_azure_file = lambda text: Path("/tmp/fake.mp3")
+        sp._play_file = lambda path: played.append((1, 24000))
+        self.assertTrue(sp._speak_azure("أهلاً"))
+
+
 class VoiceDiscoveryTests(unittest.TestCase):
     def test_describe_voices_shape(self):
         report = describe_voices(Config({}))
