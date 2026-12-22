@@ -6,7 +6,7 @@ soundfile>=0.12.1
 
 # ---- speech out ---------------------------------------------------------
 edge-tts>=6.1.12        # best quality, needs internet
-piper-tts>=1.2.0        # offline Arabic neural voice (the one that always works)
+piper-tts>=1.9.0        # offline Arabic neural voice (the one that always works)
 pyttsx3>=2.90           # Windows voices, used only when an Arabic one exists
 
 # ---- windows desktop actions -------------------------------------------
