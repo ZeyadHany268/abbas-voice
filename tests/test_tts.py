@@ -138,6 +138,48 @@ class NetworkEngineTests(unittest.TestCase):
         self.assertTrue(sp._speak_azure("أهلاً"))
 
 
+class BackoffTests(unittest.TestCase):
+    def test_backoff_starts_short_and_grows(self):
+        sp = speaker("auto")
+        first = sp._cooldown("edge")
+        sp._net_failures["edge"] = 2
+        second = sp._cooldown("edge")
+        sp._net_failures["edge"] = 99
+        capped = sp._cooldown("edge")
+        self.assertEqual(first, 30)
+        self.assertEqual(second, 60)
+        self.assertLessEqual(capped, 900)
+
+    def test_success_clears_the_failures(self):
+        sp = speaker("auto")
+        sp._trip("edge")
+        sp._trip("edge")
+        self.assertEqual(sp._net_failures["edge"], 2)
+        sp._recovered("edge")
+        self.assertEqual(sp._net_failures["edge"], 0)
+
+    def test_edge_is_retried_after_the_short_cooldown(self):
+        calls = {"n": 0}
+        state = {"fail": True}
+
+        def flaky(text):
+            calls["n"] += 1
+            if state["fail"]:
+                raise OSError("transient")
+            return Path("/tmp/x.mp3")
+
+        sp = speaker("auto", edge_synth=flaky)
+        sp._play_file = lambda path: None
+        with mock.patch.object(tts, "voices_dir", lambda: Path(tempfile.gettempdir()) / "no-such-voices"):
+            with redirect_stdout(io.StringIO()):
+                sp.say("أول")
+                # simulate the cooldown passing
+                sp._edge_down_until = 0.0
+                state["fail"] = False
+                sp.say("تاني")
+        self.assertEqual(calls["n"], 2)
+
+
 class VoiceDiscoveryTests(unittest.TestCase):
     def test_describe_voices_shape(self):
         report = describe_voices(Config({}))

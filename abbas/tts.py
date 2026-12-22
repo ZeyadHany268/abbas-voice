@@ -270,6 +270,7 @@ class Speaker:
         self._edge_down_until = 0.0
         self._azure_down_until = 0.0
         self._gtts_down_until = 0.0
+        self._net_failures = {"edge": 0, "azure": 0, "gtts": 0}
         self._edge_tried = False
         self._warned_text_only = False
         self._piper = None
@@ -318,12 +319,11 @@ class Speaker:
                 try:
                     self._edge_synth(phrase)
                 except Exception as exc:
-                    self._edge_down_until = time.monotonic() + self.edge_cooldown
+                    self._edge_down_until = self._trip("edge")
                     if self.log is not None:
                         self.log.warning(
-                            "edge-tts مش شغال (%s). هستخدم الصوت المحلي لمدة %d دقيقة.",
+                            "edge-tts مش شغال دلوقتي (%s). هجرب تاني لوحده.",
                             exc,
-                            int(self.edge_cooldown / 60),
                         )
                     return
 
@@ -336,6 +336,21 @@ class Speaker:
             sd.stop()
         except Exception:
             pass
+
+    # -- network engines: back off, then try again -----------------------
+    def _cooldown(self, engine: str) -> float:
+        """30s, then 60s, 120s ... capped. Never a permanent ban."""
+        base = float(self.config.get("tts.edge_retry_seconds", 30) or 30)
+        cap = float(self.config.get("tts.edge_cooldown_seconds", 900) or 900)
+        failures = max(1, self._net_failures.get(engine, 1))
+        return min(cap, base * (2 ** (failures - 1)))
+
+    def _trip(self, engine: str) -> float:
+        self._net_failures[engine] = self._net_failures.get(engine, 0) + 1
+        return time.monotonic() + self._cooldown(engine)
+
+    def _recovered(self, engine: str) -> None:
+        self._net_failures[engine] = 0
 
     # -- the chain -------------------------------------------------------
     def _speak(self, text: str) -> bool:
@@ -389,14 +404,15 @@ class Speaker:
         try:
             path = self._edge_synth(text)
         except Exception as exc:
-            self._edge_down_until = time.monotonic() + self.edge_cooldown
+            self._edge_down_until = self._trip("edge")
             if self.log is not None:
                 self.log.warning(
-                    "edge-tts فشل (%s). هستخدم الصوت المحلي لمدة %d دقيقة.",
+                    "edge-tts فشل (%s). هجرب تاني بعد %d ثانية.",
                     exc,
-                    int(self.edge_cooldown / 60),
+                    int(self._edge_down_until - time.monotonic()),
                 )
             return False
+        self._recovered("edge")
         try:
             self._play_file(path)
         except Exception as exc:
@@ -444,10 +460,11 @@ class Speaker:
             self._play_file(path)
             return True
         except Exception as exc:
-            self._azure_down_until = time.monotonic() + self.edge_cooldown
+            self._azure_down_until = self._trip("azure")
             if self.log is not None:
                 self.log.warning("azure tts فشل (%s)", exc)
             return False
+        self._recovered("azure")
 
     # -- gTTS (free, no key, plain HTTPS) ---------------------------------
     def _gtts_cache_path(self, text: str) -> Path:
@@ -473,10 +490,11 @@ class Speaker:
             self._play_file(path)
             return True
         except Exception as exc:
-            self._gtts_down_until = time.monotonic() + self.edge_cooldown
+            self._gtts_down_until = self._trip("gtts")
             if self.log is not None:
                 self.log.warning("gtts فشل (%s)", exc)
             return False
+        self._recovered("gtts")
 
     # -- piper (offline) -------------------------------------------------
     def _load_piper(self):

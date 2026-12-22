@@ -18,6 +18,7 @@
     "volume": "+0%",
     "cache": true,
     "edge_timeout_seconds": 4,
+    "edge_retry_seconds": 30,
     "edge_cooldown_seconds": 900,
     "piper_voice": "",
     "piper_length_scale": 1.0,

@@ -75,6 +75,16 @@
 .\.venv\Scripts\python.exe -m abbas --set tts.engine=piper
 ```
 
+اعرف المشكلة بالظبط فين:
+
+```powershell
+.\.venv\Scripts\python.exe -m abbas --test-voice
+```
+
+لو سطر `TLS certificate` بيقول حاجة غير Microsoft، يبقى فيه أنتي فيرس أو راوتر بيعترض الاتصال: ضيف فولدر المشروع و`.venv\Scripts\python.exe` للاستثناءات في الأنتي فيرس، واقفل فحص HTTPS، وبعدين شغل عباس تاني.
+
+لو TLS نضيف و edge لسه بيفشل، يبقى الشبكة بتقطع الـ websocket. ساعتها استخدم Azure (نفس الأصوات المصرية على HTTPS) أو gTTS.
+
 تشوف إيه المتاح عندك:
 
 ```powershell
@@ -82,6 +92,8 @@
 ```
 
 لو `piper voice` مكتوب جنبه "مش متحمل"، يبقى التنزيل مكملش. جرّب تاني، أو نزّل `ar_JO-kareem-medium.onnx` و`.onnx.json` من `rhasspy/piper-voices` وحطهم في `%LOCALAPPDATA%\Abbas\voices`.
+
+**gTTS:** لو سطبته وpip اشتكى إن `click` قديم، شغل `pip install "click>=8.4.2"` عشان `huggingface-hub` يرجع سليم.
 
 **صوت ويندوز العربي:** ويندوز مش بينزل صوت عربي افتراضيًا في معظم الأجهزة. لو عايزه: الإعدادات → الوقت واللغة → اللغة → أضف Arabic (Egypt) → خيارات اللغة → تحميل الكلام. بعد كده `--voice-status` هيوريك اسم الصوت، و`--set tts.engine=sapi` هيستخدمه. لو مفيش صوت عربي، عباس مش هيقرا العربي بصوت إنجليزي، بيكتب الرد في الكونسول بس.
 

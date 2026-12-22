@@ -7,7 +7,10 @@ soundfile>=0.12.1
 # ---- speech out ---------------------------------------------------------
 edge-tts>=6.1.12        # best quality, needs internet
 piper-tts>=1.9.0        # offline Arabic neural voice (the one that always works)
-gTTS>=2.5.1             # no-key network voice over plain https (MSA)
+# gTTS is optional and NOT installed here on purpose: it pins click<8.2 while
+# huggingface-hub (which downloads the Whisper models) needs click>=8.4.2.
+# If you want it: pip install gTTS, then pip install "click>=8.4.2".
+click>=8.4.2            # huggingface-hub needs it; keep gTTS from downgrading it
 pyttsx3>=2.90           # Windows voices, used only when an Arabic one exists
 
 # ---- windows desktop actions -------------------------------------------
