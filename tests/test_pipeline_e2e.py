@@ -60,7 +60,7 @@ class EndToEndAudioTests(unittest.TestCase):
             {
                 "stt": {"model": "small", "wake_model": "small"},
                 "behavior": {"silence_ms": 600, "min_speech_ms": 250},
-                "ui": {"beep_on_wake": False},
+                "ui": {"beep_on_speech_start": False, "ack_phrase": ""},
             }
         )
         cls.assistant = Assistant(config, log=None, dry_run=True)
@@ -129,7 +129,7 @@ class LoopSurvivesTests(unittest.TestCase):
             {
                 "stt": {"model": "small", "wake_model": "small"},
                 "behavior": {"silence_ms": 600, "min_speech_ms": 250},
-                "ui": {"beep_on_wake": False},
+                "ui": {"beep_on_speech_start": False, "ack_phrase": ""},
             }
         )
         assistant = Assistant(config, log=None, dry_run=True)

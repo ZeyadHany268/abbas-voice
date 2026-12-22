@@ -152,5 +152,24 @@ class VadTests(unittest.TestCase):
         self.assertIsNone(vad.utterance)
 
 
+class DrainBudgetTests(unittest.TestCase):
+    """The echo of "لحظة" must go, and his next sentence must stay."""
+
+    def test_a_budgeted_drain_leaves_the_newer_frames_alone(self):
+        mic = Microphone(VadConfig())
+        for index in range(40):
+            mic._queue.put(noise_frame(0.3, index))
+        dropped = mic.drain(0.3)  # 10 frames of 30 ms
+        self.assertEqual(dropped, 10)
+        self.assertEqual(mic._queue.qsize(), 30)
+
+    def test_a_blind_drain_still_exists_for_the_old_callers(self):
+        mic = Microphone(VadConfig())
+        for index in range(12):
+            mic._queue.put(noise_frame(0.3, index))
+        mic.drop_pending()
+        self.assertEqual(mic._queue.qsize(), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

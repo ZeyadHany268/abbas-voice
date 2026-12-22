@@ -371,6 +371,41 @@ class VoiceDiscoveryTests(unittest.TestCase):
                 result = tts.install_piper_voice(Config({}), out=lambda *_: None)
             self.assertEqual(result, model)
 
+class CachedAckTests(unittest.TestCase):
+    """The acknowledgement is synthesized once, in the voice in use."""
+
+    def test_the_cache_key_follows_the_voice(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first = Path(tmp) / "one.onnx"
+            second = Path(tmp) / "two.onnx"
+            first.write_bytes(b"x")
+            second.write_bytes(b"x")
+            a = Speaker(Config({"tts": {"engine": "piper", "piper_voice": str(first)}}))
+            b = Speaker(Config({"tts": {"engine": "piper", "piper_voice": str(second)}}))
+            c = Speaker(Config({"tts": {"engine": "piper", "piper_voice": str(first)}}))
+            self.assertNotEqual(a._piper_cache_path("لحظة"), b._piper_cache_path("لحظة"))
+            self.assertEqual(a._piper_cache_path("لحظة"), c._piper_cache_path("لحظة"))
+
+    def test_a_slower_voice_is_a_different_cache_entry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            model = Path(tmp) / "one.onnx"
+            model.write_bytes(b"x")
+            base = {"tts": {"engine": "piper", "piper_voice": str(model)}}
+            a = Speaker(Config(base))
+            b = Speaker(Config({"tts": {"engine": "piper", "piper_voice": str(model), "piper_length_scale": 1.3}}))
+            self.assertNotEqual(a._piper_cache_path("لحظة"), b._piper_cache_path("لحظة"))
+
+    def test_the_warm_phrases_include_the_acknowledgement(self):
+        self.assertIn("لحظة", tts.ACK_PHRASES)
+
+    def test_precache_survives_a_machine_without_piper(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            model = Path(tmp) / "one.onnx"
+            model.write_bytes(b"x")
+            sp = Speaker(Config({"tts": {"engine": "piper", "piper_voice": str(model)}}))
+            with mock.patch.object(sp, "_load_piper", lambda: None):
+                sp.precache()  # must not raise and must not block
+
 
 class NullSpeakerTests(unittest.TestCase):
     def test_collects_what_it_said(self):

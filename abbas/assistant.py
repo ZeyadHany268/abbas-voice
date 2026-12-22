@@ -10,6 +10,7 @@ from __future__ import annotations
 import threading
 import time
 
+from . import sounds
 from .actions import ActionRunner
 from .audio import Microphone, VadConfig
 from .brain import Brain
@@ -61,11 +62,14 @@ class _MicAwareSpeaker:
     def say(self, text: str, block: bool = True) -> None:
         assistant = self.assistant
         assistant.speaking = True
+        started = time.monotonic()
         try:
             self.speaker.say(text, block=block)
         finally:
             assistant.speaking = False
-            assistant.mic.flush()
+            # only as much as our own voice could have put in the buffer: a
+            # blind drain would swallow the first word of his next sentence
+            assistant.mic.flush(time.monotonic() - started + 0.1)
 
     def precache(self, phrases=None) -> None:
         if phrases is None:
@@ -79,11 +83,12 @@ class _MicAwareSpeaker:
             return False
         assistant = self.assistant
         assistant.speaking = True
+        started = time.monotonic()
         try:
             return bool(method(text))
         finally:
             assistant.speaking = False
-            assistant.mic.flush()
+            assistant.mic.flush(time.monotonic() - started + 0.1)
 
     def stop(self) -> None:
         self.speaker.stop()
@@ -112,6 +117,8 @@ class Assistant:
         from .audio import resolve_input_device
 
         self.mic = Microphone(vad, log=log, device=resolve_input_device(config.get("audio.input_device")))
+        self.mic.on_speech_start = self._heard_you
+        self._ack_at = 0.0
         self.matcher = WakeMatcher(config)
         self.speaker = speaker if speaker is not None else Speaker(config, log=log)
         self.runner = ActionRunner(config, speaker=None, log=log, dry_run=dry_run)
@@ -233,6 +240,9 @@ class Assistant:
             return
         if self.speaking:
             return
+        # He stopped talking: say "لحظة" now, before the transcript starts, so
+        # the wait is covered by an answer instead of silence.
+        self._ack()
         if force:
             self.handle(self.command_stt.transcribe(audio))
             return
@@ -263,10 +273,9 @@ class Assistant:
         if not match.matched:
             return
 
-        self._beep()
-        # the beep goes out of the speakers and back into the mic; those frames
-        # are not the user talking
-        self.mic.drop_pending()
+        # The blip already went out when the detector said speech had started:
+        # he hears "I am listening" immediately and then waits for the work,
+        # which is the right way round.
         if match.command:
             if self.wake_stt is self.command_stt:
                 # the transcript we just made is already the good one, and the
@@ -286,8 +295,6 @@ class Assistant:
                 self.handle(accurate or match.command)
             return
 
-        self._say_ack()
-        self.mic.drop_pending()
         timeout = float(self.config.get("behavior.listen_timeout_seconds", 7) or 7)
         audio = self.mic.read_utterance(timeout=timeout)
         if audio is None:
@@ -345,41 +352,61 @@ class Assistant:
         return self.command_stt.transcribe(audio)
 
     # -- little helpers ---------------------------------------------------
-    def _say_ack(self) -> None:
-        """Optional spoken ack, played only when it is already on disk.
+    def _ack(self) -> None:
+        """Say "لحظة" out loud the moment the segment closes.
 
-        Speaking it live would keep the microphone muted while it is
-        synthesized, and the first words of the command would be lost.
+        It is played from a wav that was synthesized at startup, so it starts
+        at once instead of waiting on a synth call, and it runs on its own
+        thread so the transcript is being made while he hears it. The guarded
+        speaker drains the echo and leaves everything newer alone.
         """
-        phrase = str(self.config.get("ui.ack_phrase", "") or "").strip()
-        if not phrase:
+        phrase = str(self.config.get("ui.ack_phrase", "لحظة") or "").strip()
+        if not phrase or self.speaking:
+            return
+        now = time.monotonic()
+        gap = float(self.config.get("ui.ack_min_seconds", 2.5) or 0)
+        if now - self._ack_at < gap:
             return
         speaker = getattr(self.brain, "speaker", None)
         cached = getattr(speaker, "say_cached", None)
-        if callable(cached):
-            cached(phrase)
+        if not callable(cached):
+            return
+        self._ack_at = now
+
+        def worker():
+            try:
+                if cached(phrase):
+                    return
+                say = getattr(speaker, "say", None)
+                if callable(say):
+                    # first run, or the voice changed and the cache is cold:
+                    # synthesize it once, off the main path
+                    say(phrase)
+            except Exception:
+                pass
+
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
+        return thread
+
+    def _heard_you(self) -> None:
+        """Speech just started: say so now, before anything is transcribed."""
+        if not self.config.get("ui.beep_on_speech_start", False):
+            return
+        if self.speaking:
+            # it is our own voice coming back through the speakers, and beeping
+            # at it would start a conversation with itself
+            return
+        scrub = getattr(self.mic, "scrub", None)
+        if callable(scrub):
+            scrub(150)
+        sounds.in_background(sounds.heard)
 
     def _beep_missed(self) -> None:
-        """Two low beeps mean "I am here but I heard no command"."""
-        if not self.config.get("ui.beep_on_wake", True):
+        """Two low blips mean "I am here but I heard no command"."""
+        if not self.config.get("ui.beep_on_missed", True):
             return
-        try:
-            import winsound
-
-            winsound.Beep(600, 120)
-            winsound.Beep(600, 120)
-        except Exception:
-            print("\a", end="", flush=True)
-
-    def _beep(self) -> None:
-        if not self.config.get("ui.beep_on_wake", True):
-            return
-        try:
-            import winsound
-
-            winsound.Beep(1200, 90)
-        except Exception:
-            print("\a", end="", flush=True)
+        sounds.in_background(sounds.missed)
 
     # -- hotkey -----------------------------------------------------------
     def start_hotkey(self) -> None:

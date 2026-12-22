@@ -42,8 +42,11 @@
   "ui": {
     "tray": true,
     "hotkey": "ctrl+alt+a",
-    "beep_on_wake": true,
-    "ack_phrase": ""
+    "ack_phrase": "لحظة",
+    "ack_min_seconds": 2.5,
+    "beep_on_speech_start": false,
+    "beep_on_missed": true,
+    "beep_on_action": true
   },
   "behavior": {
     "confirm_destructive": true,

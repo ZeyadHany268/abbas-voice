@@ -8,7 +8,7 @@ from abbas.config import Config
 audio = load_wav("/downloads/mic-test-a687d766-eb023ffd.wav")
 config = Config({"stt": {"model": "small", "wake_model": "small"},
                  "behavior": {"silence_ms": 600, "min_speech_ms": 250},
-                 "ui": {"beep_on_wake": False}})
+                 "ui": {"beep_on_speech_start": False, "ack_phrase": ""}})
 a = Assistant(config, log=None, dry_run=True)
 print("wake is command:", a.wake_stt is a.command_stt, a.wake_stt.model_size)
 mic = a.mic

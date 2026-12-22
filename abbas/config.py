@@ -76,10 +76,16 @@ DEFAULTS: dict[str, Any] = {
     "ui": {
         "tray": True,
         "hotkey": "ctrl+alt+a",
-        "beep_on_wake": True,
-        # "" = the beep is the only signal, which keeps the mic open for the
-        # command. Set a phrase only if you want him to answer out loud.
-        "ack_phrase": "",
+        # He hears "لحظة" the moment he stops talking, so the wait for the
+        # transcript is covered by a human answer. That is why the tone at
+        # speech start is off: a spoken acknowledgement is strictly better.
+        "ack_phrase": "لحظة",
+        "ack_min_seconds": 2.5,   # never twice in a row for one command
+        "beep_on_speech_start": False,
+        "beep_on_missed": True,   # two low blips: I heard the name, not the command
+        # a shorter, higher tick when an action fires, so "heard you" and
+        # "done" are never the same sound
+        "beep_on_action": True,
     },
     "behavior": {
         "confirm_destructive": True,

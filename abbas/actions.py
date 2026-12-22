@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from . import apps
+from . import apps, sounds
 from .config import Config
 from .nlu import Intent
 from .text_ar import normalize
@@ -99,6 +99,7 @@ class ActionRunner:
         self.platform = platform or sys.platform
         self._timers: list[threading.Timer] = []
         self._timers_due: list[float] = []
+        self._tasks: list[str] = []
         self._volume = None
 
     # -- entry point -----------------------------------------------------
@@ -136,6 +137,8 @@ class ActionRunner:
 
         if self.log is not None:
             self.log.info("action %s ok=%s detail=%s", intent.kind, result.ok, result.detail)
+        if result.ok and not self.dry_run:
+            self._chirp()
         return result
 
     # -- helpers ---------------------------------------------------------
@@ -167,19 +170,20 @@ class ActionRunner:
         starter(target)
 
     def _beep(self) -> None:
+        """The timer alarm: longer and lower than any other sound."""
         if not self.config.get("behavior.timer_sound", True):
             return
-        if self._is_windows():
-            try:
-                import winsound
+        sounds.alarm()
 
-                for _ in range(2):
-                    winsound.Beep(880, 220)
-                    winsound.Beep(660, 220)
-            except Exception:
-                pass
-        else:
-            print("\a", end="", flush=True)
+    def _chirp(self) -> None:
+        """A short high tick when an action actually fired.
+
+        Deliberately not the listening blip: one means "I heard you", this one
+        means "it is done", and confusing them would be worse than silence.
+        """
+        if not self.config.get("ui.beep_on_action", True):
+            return
+        sounds.in_background(sounds.action)
 
     # -- openers ---------------------------------------------------------
     def _open_app(self, intent: Intent) -> ActionResult:
@@ -358,6 +362,10 @@ class ActionRunner:
         if self.dry_run:
             return ActionResult(True, f"أعمل مؤقت {spoken}", detail="dry-run")
         self._arm_timer(seconds, spoken)
+        # Windows gets its own copy of anything long enough for a scheduled
+        # task to be worth it: a task survives closing the app and a restart
+        if seconds >= 120:
+            self._schedule_system_task(time.time() + seconds, spoken)
         self._save_timers()
         return ActionResult(True, f"تمام، هفكرك بعد {spoken}.")
 
@@ -368,16 +376,47 @@ class ActionRunner:
         self._timers.append(timer)
         self._timers_due.append(time.time() + max(0.0, seconds))
 
+    def _schedule_system_task(self, when: float, spoken: str) -> None:
+        """Ask Windows to own this timer too, so it fires with عباس closed."""
+        if self.dry_run:
+            return
+        try:
+            from . import notify
+
+            name = notify.add_task(when, spoken)
+            if name:
+                self._tasks.append(name)
+        except Exception:
+            pass
+
+    def _drop_system_tasks(self) -> None:
+        try:
+            from . import notify
+
+            for name in list(self._tasks):
+                notify.remove_task(name)
+        except Exception:
+            pass
+        self._tasks.clear()
+
     def _timer_fired(self, spoken: str) -> None:
         self._beep()
+        try:
+            from . import notify
+
+            notify.timer_toast(spoken)
+        except Exception:
+            pass
         if self.speaker is not None:
             self.speaker.say(f"خلص المؤقت بتاع {spoken}.")
+        self._drop_system_tasks()
         # forget the one that just went off, then rewrite the file
         self._timers_due = sorted(self._timers_due)[1:]
         self._save_timers()
 
     def _cancel_timer(self, intent: Intent) -> ActionResult:  # noqa: ARG002
         pending = len(self._timers)
+        self._drop_system_tasks()
         for timer in self._timers:
             timer.cancel()
         self._timers.clear()
@@ -432,6 +471,8 @@ class ActionRunner:
                 self._timer_fired(spoken)
             else:
                 self._arm_timer(left, spoken)
+                if left >= 120:
+                    self._schedule_system_task(time.time() + left, spoken)
             restored += 1
         return restored
 

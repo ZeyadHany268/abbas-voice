@@ -18,6 +18,34 @@ from .tts import NullSpeaker
 __all__ = ["main", "build_parser"]
 
 
+def timer_check(out=print) -> int:
+    """Prove both halves of the timer on this machine, and leave nothing behind.
+
+    This exists because the notification and the scheduled task can only be
+    tested on his own Windows. It shows the notification now, registers a task
+    a few minutes out, reads it back the way the code does, and deletes it.
+    """
+    import time
+
+    from . import notify
+
+    out("1) الإشعار:")
+    shown = notify.timer_toast("20 دقيقة")
+    out("   " + ("وصل ✓" if shown else "فشل ✗ (شوف إن إشعارات PowerShell مش مقفولة)"))
+    out("2) المهمة المجدولة:")
+    name = notify.add_task(time.time() + 180, "20 دقيقة")
+    if not name:
+        out("   فشلت ✗")
+        return 1
+    out(f"   اتعملت: {name}")
+    out(f"   الأمر: {notify._task_command('20 دقيقة')}")
+    detail = notify.query_task(name)
+    out(f"   قراءتها من schtasks: {detail or 'فشلت'}")
+    removed = notify.remove_task(name)
+    out(f"   اتشالت: {'أيوه ✓' if removed else 'لأ ✗'}")
+    return 0 if shown and detail and removed else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="abbas",
@@ -41,6 +69,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--install-voice", action="store_true", help="نزل الصوت العربي المحلي (61 ميجا، مرة واحدة)")
     parser.add_argument("--voice-status", action="store_true", help="اعرض صوت إيه متاح على الجهاز")
     parser.add_argument("--test-voice", action="store_true", help="اختبر كل محركات الصوت ووريني فين المشكلة")
+    parser.add_argument("--timer-toast", metavar="TEXT", help="(داخلي) اعرض إشعار المؤقت واخرج")
+    parser.add_argument("--timer-check", action="store_true", help="جرب إشعار المؤقت والمهمة المجدولة على الجهاز ده")
     parser.add_argument("--mic-check", action="store_true", help="سجل 5 ثواني ووريني مستوى الصوت وWhisper سمع إيه")
     parser.add_argument("--try-voices", action="store_true", help="اسمع كل الأصوات العربية المحلية واحد ورا التاني واختار")
     parser.add_argument("--log-level", default="INFO", help="DEBUG / INFO / WARNING / ERROR")
@@ -141,13 +171,24 @@ def main(argv: list[str] | None = None) -> int:
             args.selfcheck, args.text, args.ask, args.say, args.list_devices,
             args.download_models, args.make_icon, args.install_autostart,
             args.remove_autostart, args.install_voice, args.voice_status,
-            args.test_voice, args.try_voices, args.mic_check,
+            args.test_voice, args.try_voices, args.mic_check, args.timer_toast,
+            args.timer_check,
         )
         if not any(modes):
             return 0
 
     if args.selfcheck:
         return run_selfcheck(config)
+
+    if args.timer_toast:
+        from .notify import timer_toast
+
+        # what the scheduled task runs: the notification, then straight out
+        timer_toast(args.timer_toast)
+        return 0
+
+    if args.timer_check:
+        return timer_check()
 
     if args.mic_check:
         from .audio import mic_check

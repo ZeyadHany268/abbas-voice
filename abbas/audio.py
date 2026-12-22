@@ -168,6 +168,12 @@ class Microphone:
         self.vad = EnergyVAD(vad_config)
         self.device = device
         self.log = log
+        # Called the moment the detector decides speech has started, before a
+        # single word has been transcribed. That is where the "heard you" blip
+        # belongs: waiting for the transcript made the assistant feel deaf.
+        self.on_speech_start = None
+        self._scrub_frames = 0
+        self._last_clean: np.ndarray | None = None
         self._queue: queue.Queue = queue.Queue(maxsize=400)
         self._stream = None
         self._lock = threading.Lock()
@@ -204,22 +210,50 @@ class Microphone:
                 finally:
                     self._stream = None
 
-    def drop_pending(self) -> None:
-        """Throw away buffered audio without forgetting the room.
+    def scrub(self, ms: int = 150) -> None:
+        """Replace the next few frames with the last clean one.
 
-        Used after the beep: the beep comes out of the speakers and goes
-        straight back into the microphone, and those few loud frames used to
-        look like the start of a command.
+        A blip played at speech start goes out of the speakers and straight
+        back into the microphone, so without this the recogniser is handed a
+        tone in the middle of the first word. The frames that held it are
+        replaced by the frame just before it, and the real onset is still in
+        the preroll, so nothing the user said is lost.
         """
-        while True:
+        frames = int(round(ms / max(1, self.vad.config.frame_ms)))
+        self._scrub_frames = max(self._scrub_frames, frames)
+
+    def drain(self, seconds: float | None = None) -> int:
+        """Throw away buffered audio, at most as much as ``seconds`` could hold.
+
+        The budget is the whole point. "لحظة" is played out of the speakers and
+        comes straight back into the microphone, so those frames have to go.
+        But a blind drain also throws away whatever he said next, so the
+        caller passes how long the sound lasted and nothing newer is touched.
+        """
+        budget = None if not seconds or seconds <= 0 else max(
+            1, int(round(seconds * 1000 / self.vad.config.frame_ms))
+        )
+        dropped = 0
+        while budget is None or dropped < budget:
             try:
                 self._queue.get_nowait()
             except queue.Empty:
                 break
+            dropped += 1
+        return dropped
 
-    def flush(self) -> None:
-        """Throw away whatever is buffered (used right after speaking)."""
-        self.drop_pending()
+    def drop_pending(self) -> None:
+        """Throw away all buffered audio without forgetting the room."""
+        self.drain(None)
+
+    def flush(self, seconds: float | None = None) -> None:
+        """Throw away what our own voice put in the buffer (used after speaking).
+
+        ``seconds`` limits the drain to what the sound could have produced, so
+        the start of his next sentence is not swallowed with the echo.
+        """
+        self._scrub_frames = 0
+        self.drain(seconds)
         self.vad.reset(keep_room=True)
 
     # -- reading ---------------------------------------------------------
@@ -236,7 +270,18 @@ class Microphone:
                 frame = self._queue.get(timeout=0.2 if remaining is None else min(0.2, remaining))
             except queue.Empty:
                 continue
+            if self._scrub_frames > 0:
+                self._scrub_frames -= 1
+                if self._last_clean is not None:
+                    frame = self._last_clean
+            elif self._last_clean is None or not self.vad.speaking:
+                self._last_clean = frame
             state = self.vad.push(frame)
+            if state == "start" and self.on_speech_start is not None:
+                try:
+                    self.on_speech_start()
+                except Exception:
+                    pass
             if state == "end":
                 audio = self.vad.utterance
                 self.vad.utterance = None

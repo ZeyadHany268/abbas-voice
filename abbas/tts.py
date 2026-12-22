@@ -44,7 +44,10 @@ __all__ = [
     "ACK_PHRASES",
 ]
 
-ACK_PHRASES = ("أيوه؟", "تمام", "ماشي", "ثانية واحدة")
+# The one phrase that has to be instant: it is played the moment he stops
+# talking, to cover the wait for the transcript. The others are kept warm
+# for anyone who asks for a spoken ack instead.
+ACK_PHRASES = ("لحظة", "أيوه؟", "تمام", "ماشي")
 
 PIPER_VOICE = "ar_JO-kareem-medium"
 PIPER_BASE_URL = "https://huggingface.co/rhasspy/piper-voices/resolve/main/ar/ar_JO/kareem/medium/"
@@ -451,21 +454,47 @@ class Speaker:
         """Play a phrase only if its audio is already on disk (no synthesis)."""
         if not self.use_cache:
             return False
-        path = self._cache_path(text)
-        if not path.exists() or path.stat().st_size == 0:
-            return False
-        try:
-            self._play_file(path)
-            return True
-        except Exception:
-            return False
+        for path in self._cached_paths(text):
+            if not path.exists() or path.stat().st_size == 0:
+                continue
+            try:
+                self._play_file(path)
+                return True
+            except Exception:
+                continue
+        return False
 
-    def precache(self, phrases=ACK_PHRASES) -> None:
-        """Warm the cached phrases, and use the attempt as an edge health check."""
+    def _cached_paths(self, text: str) -> list[Path]:
+        paths: list[Path] = []
         if self.engine == "piper":
-            # loading the model takes about a second; do it now, not when he
-            # says the first word
-            threading.Thread(target=self._load_piper, daemon=True).start()
+            paths.append(self._piper_cache_path(text))
+        paths.append(self._cache_path(text))
+        return paths
+
+    def precache(self, phrases=None) -> None:
+        """Warm the cached phrases, and use the attempt as an edge health check."""
+        phrases = tuple(phrases or ACK_PHRASES)
+        extra = str(self.config.get("ui.ack_phrase", "") or "").strip()
+        if extra and extra not in phrases:
+            phrases = phrases + (extra,)
+        if self.engine == "piper":
+            # loading the model takes about a second, and synthesizing "لحظة"
+            # takes another half. Both belong at startup, never in the moment
+            # he stops talking.
+            def warm():
+                if self._load_piper() is None:
+                    return
+                for phrase in phrases:
+                    try:
+                        self._synth_piper_file(phrase)
+                    except Exception as exc:
+                        if self.log is not None:
+                            self.log.warning("مقدرتش أجهز %r: %s", phrase, exc)
+                        return
+                if self.log is not None:
+                    self.log.info("الردود القصيرة جاهزة (%d)", len(phrases))
+
+            threading.Thread(target=warm, daemon=True).start()
             return
         if not self.use_cache or self.engine not in {"auto", "edge"}:
             return
@@ -542,6 +571,47 @@ class Speaker:
     def _cache_path(self, text: str) -> Path:
         key = hashlib.sha1(f"{self.voice}|{self.rate}|{self.volume}|{text}".encode("utf-8")).hexdigest()
         return cache_dir() / f"{key}.mp3"
+
+    def _piper_cache_path(self, text: str) -> Path:
+        """The local voice's own cache, keyed by the model it was made with.
+
+        Change the piper voice, or its speed, and the key changes with it: the
+        old file is simply never asked for again and the phrase is synthesized
+        once in the new voice.
+        """
+        model = piper_model_path(self.config)
+        length = str(self.config.get("tts.piper_length_scale", 1.0) or 1.0)
+        key = hashlib.sha1(f"piper|{model}|{length}|{text}".encode("utf-8")).hexdigest()
+        return cache_dir() / f"{key}.wav"
+
+    def _synth_piper_file(self, text: str) -> Path:
+        """Synthesize one phrase to a wav on disk, so playing it is instant."""
+        path = self._piper_cache_path(text)
+        if self.use_cache and path.exists() and path.stat().st_size > 0:
+            return path
+        voice = self._load_piper()
+        if voice is None:
+            raise RuntimeError("الصوت المحلي مش جاهز")
+        import wave
+
+        import numpy as np
+        from piper import SynthesisConfig
+
+        length_scale = float(self.config.get("tts.piper_length_scale", 1.0) or 1.0)
+        chunks = list(voice.synthesize(text, syn_config=SynthesisConfig(length_scale=length_scale)))
+        if not chunks:
+            raise RuntimeError("مفيش صوت")
+        audio = np.concatenate([np.asarray(chunk.audio_int16_array) for chunk in chunks])
+        samplerate = int(getattr(getattr(voice, "config", None), "sample_rate", 22050))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp = path.with_name(path.name + ".part")
+        with wave.open(str(temp), "wb") as handle:
+            handle.setnchannels(1)
+            handle.setsampwidth(2)
+            handle.setframerate(samplerate)
+            handle.writeframes(audio.astype("<i2").tobytes())
+        temp.replace(path)
+        return path
 
     def _synth_edge_file(self, text: str, fresh: bool = False) -> Path:
         """Download one sentence from edge-tts.
