@@ -87,7 +87,7 @@ class Assistant:
         self._manual = threading.Event()
 
         vad = VadConfig(
-            silence_ms=int(config.get("behavior.silence_ms", 800) or 800),
+            silence_ms=int(config.get("behavior.silence_ms", 600) or 600),
             max_utterance_seconds=float(config.get("behavior.max_utterance_seconds", 15) or 15),
             min_speech_seconds=float(config.get("behavior.min_speech_ms", 250) or 250) / 1000.0,
         )

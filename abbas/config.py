@@ -83,7 +83,7 @@ DEFAULTS: dict[str, Any] = {
         "listen_timeout_seconds": 7.0,
         "confirm_timeout_seconds": 9.0,
         "max_utterance_seconds": 15.0,
-        "silence_ms": 800,
+        "silence_ms": 600,
         "min_speech_ms": 250,
         "volume_step": 10,
         "timer_sound": True,

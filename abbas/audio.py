@@ -25,7 +25,7 @@ class VadConfig:
     min_rms: float = 0.006
     threshold_factor: float = 2.8
     speech_start_frames: int = 3
-    silence_ms: int = 800
+    silence_ms: int = 600
     max_utterance_seconds: float = 15.0
     min_speech_seconds: float = 0.25
     noise_floor_alpha: float = 0.05

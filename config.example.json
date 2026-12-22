@@ -50,7 +50,7 @@
     "listen_timeout_seconds": 7,
     "confirm_timeout_seconds": 9,
     "max_utterance_seconds": 15,
-    "silence_ms": 800,
+    "silence_ms": 600,
     "min_speech_ms": 250,
     "volume_step": 10,
     "timer_sound": true
