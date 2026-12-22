@@ -26,6 +26,12 @@ Azure Speech بيقدّم **نفس الأصوات العصبية** (`ar-EG-Shaki
 4. **Review + create** → **Create** → استنى دقيقة → **Go to resource**.
 5. من القائمة الشمال: **Keys and Endpoint**. انسخ **KEY 1** و **Region** (لازم تكون `uaenorth`).
 
+## المنطقة: اختار إيه
+
+**UAE North (`uaenorth`)** هي الأقرب لمصر وفيها الأصوات العصبية العربية. أي منطقة تانية في
+[قائمة مايكروسوفت](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/regions) فيها neural TTS هتشتغل برضه،
+بس المهم إن **نفس** المنطقة اللي جنب المفتاح تكتبها في `tts.azure_region` (المفتاح مربوط بمنطقته، ولو غلطت هترجع 401).
+
 ## توصيله بعباس
 
 مع إغلاق عباس، من فولدر المشروع:
@@ -33,9 +39,13 @@ Azure Speech بيقدّم **نفس الأصوات العصبية** (`ar-EG-Shaki
 ```powershell
 .\.venv\Scripts\python.exe -m abbas --set tts.azure_key=المفتاح_بتاعك
 .\.venv\Scripts\python.exe -m abbas --set tts.azure_region=uaenorth
+.\.venv\Scripts\python.exe -m abbas --set tts.http_timeout_seconds=20
 .\.venv\Scripts\python.exe -m abbas --set tts.engine=azure
 .\.venv\Scripts\python.exe -m abbas --test-voice
 ```
+
+`tts.http_timeout_seconds=20` مهم لو الشبكة بطيئة: الافتراضي 6 ثواني، وبعض الخطوط بتحتاج أكتر.
+وفي `engine=azure` الترتيب بيبقى: azure ← gTTS ← piper ← SAPI، يعني لو Azure وقع في نص الشغل مش هتبقى أخرس.
 
 آخر سطر من `--test-voice` بيقولك الصوت اللي اتكلم فعلاً، والمفروض يكون `azure`.
 ولو عايز صوت ست بدل راجل: `--set tts.azure_voice=ar-EG-SalmaNeural`.
@@ -48,3 +58,13 @@ Azure Speech بيقدّم **نفس الأصوات العصبية** (`ar-EG-Shaki
   تكون نفس المنطقة اللي جنب المفتاح في البوابة.
 - **"Azure رجع صوت فاضي"**: الصوت مش مدعوم على الطبقة دي، أو الحصة الشهرية خلصت.
 - **بطء أول رد**: أول طلب بيفتح اتصال جديد؛ بعد كده الملفات بتتخزن في الكاش فالتكرار أسرع.
+- **صوت مش موجود (`Invalid voice`)**: الموارد بتقدّم `ar-EG-ShakirNeural` و `ar-EG-SalmaNeural`. لو واحدة منهم رجعت خطأ،
+  جرّب التانية بـ `--set tts.azure_voice=ar-EG-SalmaNeural`، ولو الاتنين لأ يبقى غيّر المنطقة (مورد جديد مجاني).
+
+## قياس السرعة
+
+```powershell
+Measure-Command { .\.venv\Scripts\python.exe -m abbas --say "أهلاً يا زياد، أنا عباس" } | Select-Object TotalSeconds
+```
+
+ده بيقيس العملية كلها من أول ما بايثون يقوم، فلو طلع أقل من 4 ثواني يبقى الصوت سريع كفاية للاستخدام.
