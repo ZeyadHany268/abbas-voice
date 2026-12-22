@@ -54,6 +54,18 @@ PIPER_FILES = (
 ARABIC_SAPI_HINTS = ("ar-", "arabic", "عربي", "naayf", "hamed", "salma", "hoda", "shakir")
 
 
+def _why(exc: BaseException) -> str:
+    """A failure nobody can read is not a log line.
+
+    asyncio's timeout arrives with an empty message, which used to reach the
+    log as ``edge-tts فشل ()`` and told us nothing at all.
+    """
+    text = str(exc).strip()
+    if text:
+        return f"{type(exc).__name__}: {text}"
+    return f"{type(exc).__name__} (مفيش رسالة) {exc!r}"
+
+
 def _xml_escape(text: str) -> str:
     return (
         text.replace("&", "&amp;")
@@ -204,10 +216,10 @@ def diagnose(config: Config, log=None) -> list[tuple[str, bool, str]]:
 
     edge_path = None
     try:
-        edge_path = speaker._synth_edge_file(phrase)
+        edge_path = speaker._synth_edge_file(phrase, fresh=True)
         steps.append(("edge-tts (websocket)", True, f"{edge_path.stat().st_size} bytes"))
     except Exception as exc:
-        steps.append(("edge-tts (websocket)", False, f"{type(exc).__name__}: {exc}"))
+        steps.append(("edge-tts (websocket)", False, _why(exc)))
 
     # Audio arriving is only half the story: if the mp3 cannot be decoded,
     # the voice you hear is the offline one even though edge "worked".
@@ -221,7 +233,7 @@ def diagnose(config: Config, log=None) -> list[tuple[str, bool, str]]:
             steps.append((
                 "mp3 decode (soundfile)",
                 False,
-                f"{type(exc).__name__}: {exc}  <-- ده اللي بيرميك على الصوت المحلي",
+                f"{_why(exc)}  <-- ده اللي بيرميك على الصوت المحلي",
             ))
 
     if speaker.azure_key:
@@ -229,7 +241,7 @@ def diagnose(config: Config, log=None) -> list[tuple[str, bool, str]]:
             path = speaker._synth_azure_file(phrase)
             steps.append(("Azure Speech (https)", True, f"{path.stat().st_size} bytes"))
         except Exception as exc:
-            steps.append(("Azure Speech (https)", False, f"{type(exc).__name__}: {exc}"))
+            steps.append(("Azure Speech (https)", False, _why(exc)))
     else:
         steps.append(("Azure Speech (https)", False, "مفيش مفتاح (tts.azure_key)"))
 
@@ -237,7 +249,7 @@ def diagnose(config: Config, log=None) -> list[tuple[str, bool, str]]:
         path = speaker._synth_gtts_file(phrase)
         steps.append(("gTTS (https, no key)", True, f"{path.stat().st_size} bytes"))
     except Exception as exc:
-        steps.append(("gTTS (https, no key)", False, f"{type(exc).__name__}: {exc}"))
+        steps.append(("gTTS (https, no key)", False, _why(exc)))
 
     model = piper_model_path(config)
     steps.append(("Piper (offline)", bool(model), str(model) if model else "شغل: abbas --install-voice"))
@@ -341,7 +353,7 @@ class Speaker:
                     if self.log is not None:
                         self.log.warning(
                             "edge-tts مش شغال دلوقتي (%s). هجرب تاني لوحده.",
-                            exc,
+                            _why(exc),
                         )
                     return
 
@@ -395,7 +407,7 @@ class Speaker:
                     return True
             except Exception as exc:
                 if self.log is not None:
-                    self.log.warning("tts %s failed: %s", name, exc)
+                    self.log.warning("tts %s failed: %s", name, _why(exc))
         return False
 
     # -- edge (network) --------------------------------------------------
@@ -403,22 +415,55 @@ class Speaker:
         key = hashlib.sha1(f"{self.voice}|{self.rate}|{self.volume}|{text}".encode("utf-8")).hexdigest()
         return cache_dir() / f"{key}.mp3"
 
-    def _synth_edge_file(self, text: str) -> Path:
+    def _synth_edge_file(self, text: str, fresh: bool = False) -> Path:
+        """Download one sentence from edge-tts.
+
+        Written to a ``.part`` file and moved into place only when it is
+        complete: a timeout in the middle of the download used to leave a
+        truncated mp3 sitting at the cache path, and every later reply with
+        the same words replayed that chopped-up audio.
+        """
         path = self._cache_path(text)
-        if self.use_cache and path.exists() and path.stat().st_size > 0:
+        if not fresh and self.use_cache and path.exists() and path.stat().st_size > 0:
             return path
         import edge_tts
 
+        partial = path.with_suffix(".part")
+        try:
+            partial.unlink()
+        except OSError:
+            pass
+
         async def build() -> None:
             communicate = edge_tts.Communicate(text, self.voice, rate=self.rate, volume=self.volume)
-            await communicate.save(str(path))
+            await communicate.save(str(partial))
 
         async def guarded() -> None:
             await asyncio.wait_for(build(), timeout=self.edge_timeout)
 
-        asyncio.run(guarded())
-        if not path.exists() or path.stat().st_size == 0:
+        try:
+            asyncio.run(guarded())
+        except (asyncio.TimeoutError, TimeoutError) as exc:
+            try:
+                partial.unlink()
+            except OSError:
+                pass
+            raise TimeoutError(
+                f"edge-tts مردش في {self.edge_timeout:.0f} ثانية"
+            ) from exc
+        except BaseException:
+            try:
+                partial.unlink()
+            except OSError:
+                pass
+            raise
+        if not partial.exists() or partial.stat().st_size == 0:
+            try:
+                partial.unlink()
+            except OSError:
+                pass
             raise OSError("ملف الصوت فاضي")
+        partial.replace(path)
         return path
 
     def _speak_edge(self, text: str) -> bool:
@@ -432,7 +477,7 @@ class Speaker:
             if self.log is not None:
                 self.log.warning(
                     "edge-tts فشل (%s). هجرب تاني بعد %d ثانية.",
-                    exc,
+                    _why(exc),
                     int(self._edge_down_until - time.monotonic()),
                 )
             return False
@@ -441,7 +486,7 @@ class Speaker:
             self._play_file(path)
         except Exception as exc:
             if self.log is not None:
-                self.log.warning("مش قادر أشغل الصوت: %s", exc)
+                self.log.warning("مش قادر أشغل الصوت: %s", _why(exc))
             return False
         return True
 
@@ -487,7 +532,7 @@ class Speaker:
         except Exception as exc:
             self._azure_down_until = self._trip("azure")
             if self.log is not None:
-                self.log.warning("azure tts فشل (%s)", exc)
+                self.log.warning("azure tts فشل (%s)", _why(exc))
             return False
 
     # -- gTTS (free, no key, plain HTTPS) ---------------------------------
@@ -517,7 +562,7 @@ class Speaker:
         except Exception as exc:
             self._gtts_down_until = self._trip("gtts")
             if self.log is not None:
-                self.log.warning("gtts فشل (%s)", exc)
+                self.log.warning("gtts فشل (%s)", _why(exc))
             return False
 
     # -- piper (offline) -------------------------------------------------

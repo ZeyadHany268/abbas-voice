@@ -48,7 +48,7 @@ DEFAULTS: dict[str, Any] = {
         "rate": "+0%",
         "volume": "+0%",
         "cache": True,
-        "edge_timeout_seconds": 4,
+        "edge_timeout_seconds": 8,
         "edge_retry_seconds": 30,      # first retry after a failure
         "edge_cooldown_seconds": 900,  # ceiling for the backoff
         "piper_voice": "",

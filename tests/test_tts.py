@@ -1,8 +1,10 @@
 """Speaking: engine choice, the edge circuit breaker, and the local fallback."""
 
+import asyncio
 import io
 import sys
 import tempfile
+import types
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -136,6 +138,70 @@ class NetworkEngineTests(unittest.TestCase):
         sp._synth_azure_file = lambda text: Path("/tmp/fake.mp3")
         sp._play_file = lambda path: played.append((1, 24000))
         self.assertTrue(sp._speak_azure("أهلاً"))
+
+
+class EdgeSynthesisTests(unittest.TestCase):
+    def _fake_edge(self, delay=1.0):
+        class FakeCommunicate:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def save(self, path):
+                with open(path, "wb") as handle:
+                    handle.write(b"ID3")
+                await asyncio.sleep(delay)
+
+        return types.SimpleNamespace(Communicate=FakeCommunicate)
+
+    def test_a_timeout_is_readable_and_leaves_nothing_behind(self):
+        folder = Path(tempfile.mkdtemp())
+        sp = speaker("edge")
+        sp.edge_timeout = 0.05
+        with mock.patch.dict(sys.modules, {"edge_tts": self._fake_edge()}), mock.patch.object(
+            tts, "cache_dir", lambda: folder
+        ):
+            with self.assertRaises(TimeoutError) as caught:
+                sp._synth_edge_file("أهلاً")
+        message = str(caught.exception)
+        self.assertTrue(message.strip(), "the timeout must carry a message")
+        self.assertIn("ثانية", message)
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), [])
+
+    def test_a_half_written_file_is_never_returned_as_cache(self):
+        folder = Path(tempfile.mkdtemp())
+        sp = speaker("edge")
+        sp.edge_timeout = 0.05
+        cached = sp._cache_path("أهلاً")
+        cached.parent.mkdir(parents=True, exist_ok=True)
+        cached.write_bytes(b"")  # what a killed download used to leave
+        with mock.patch.dict(sys.modules, {"edge_tts": self._fake_edge()}), mock.patch.object(
+            tts, "cache_dir", lambda: folder
+        ):
+            with self.assertRaises(TimeoutError):
+                sp._synth_edge_file("أهلاً")
+
+    def test_fresh_ignores_the_cache(self):
+        folder = Path(tempfile.mkdtemp())
+        sp = speaker("edge")
+        with mock.patch.object(tts, "cache_dir", lambda: folder):
+            cached = sp._cache_path("أهلاً")
+            cached.parent.mkdir(parents=True, exist_ok=True)
+            cached.write_bytes(b"old audio")
+            seen = {}
+
+            class FakeCommunicate:
+                def __init__(self, *args, **kwargs):
+                    pass
+
+                async def save(self, path):
+                    seen["path"] = str(path)
+                    with open(path, "wb") as handle:
+                        handle.write(b"new audio")
+
+            with mock.patch.dict(sys.modules, {"edge_tts": types.SimpleNamespace(Communicate=FakeCommunicate)}):
+                out = sp._synth_edge_file("أهلاً", fresh=True)
+        self.assertTrue(seen["path"].endswith(".part"))
+        self.assertEqual(out.read_bytes(), b"new audio")
 
 
 class PlaybackTests(unittest.TestCase):
