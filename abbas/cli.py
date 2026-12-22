@@ -41,6 +41,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--install-voice", action="store_true", help="نزل الصوت العربي المحلي (61 ميجا، مرة واحدة)")
     parser.add_argument("--voice-status", action="store_true", help="اعرض صوت إيه متاح على الجهاز")
     parser.add_argument("--test-voice", action="store_true", help="اختبر كل محركات الصوت ووريني فين المشكلة")
+    parser.add_argument("--try-voices", action="store_true", help="اسمع كل الأصوات العربية المحلية واحد ورا التاني واختار")
     parser.add_argument("--log-level", default="INFO", help="DEBUG / INFO / WARNING / ERROR")
     return parser
 
@@ -139,7 +140,7 @@ def main(argv: list[str] | None = None) -> int:
             args.selfcheck, args.text, args.ask, args.say, args.list_devices,
             args.download_models, args.make_icon, args.install_autostart,
             args.remove_autostart, args.install_voice, args.voice_status,
-            args.test_voice,
+            args.test_voice, args.try_voices,
         )
         if not any(modes):
             return 0
@@ -206,6 +207,12 @@ def main(argv: list[str] | None = None) -> int:
         print("لو edge فشل و Azure مفيش مفتاح، شوف docs/TROUBLESHOOTING.md قسم الصوت.")
         return 0 if problems == 0 else 1
 
+    if args.try_voices:
+        from .tts import audition_voices
+
+        audition_voices(config, log=logger)
+        return 0
+
     if args.voice_status:
         from .tts import describe_voices
 
@@ -213,6 +220,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"engine: {report['engine']}")
         print(f"piper package: {'موجود' if report['piper_package'] else 'مش متسطب'}")
         print(f"piper voice: {report['piper_model'] or 'مش متحمل (شغل --install-voice)'}")
+        from .tts import ARABIC_VOICES, voices_dir
+
+        installed = {p.name for p in voices_dir().glob("*.onnx")}
+        print("الأصوات العربية المتاحة:")
+        for key, info in ARABIC_VOICES.items():
+            mark = "متحمل" if str(info["onnx"]) in installed else f"مش متحمل (~{info['mb']} ميجا)"
+            print(f"  {key:8} {info['label']}  [{mark}]")
+        print("عشان تسمعهم كلهم: python -m abbas --try-voices")
         print(f"sapi arabic voices: {', '.join(report['sapi_arabic']) if report['sapi_arabic'] else 'مفيش'}")
         return 0
 

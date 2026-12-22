@@ -37,6 +37,9 @@ __all__ = [
     "voices_dir",
     "piper_model_path",
     "install_piper_voice",
+    "install_voice",
+    "audition_voices",
+    "ARABIC_VOICES",
     "describe_voices",
     "ACK_PHRASES",
 ]
@@ -49,6 +52,46 @@ PIPER_FILES = (
     (f"{PIPER_VOICE}.onnx", 63_221_984),
     (f"{PIPER_VOICE}.onnx.json", 6_084),
 )
+
+# Arabic voices that run offline with piper. "kareem" is the official one;
+# the rest are community models on Hugging Face, listed here because they
+# sound much closer to how people actually speak than kareem does.
+ARABIC_VOICES: dict[str, dict] = {
+    "dii": {
+        "label": "دِي — بنت، سعودي، جودة عالية",
+        "repo": "csukuangfj/vits-piper-ar_JO-SA_dii-high",
+        "folder": "",
+        "onnx": "ar_JO-SA_dii-high.onnx",
+        "config": "ar_JO-SA_dii-high.onnx.json",
+        "mb": 60,
+    },
+    "miro": {
+        "label": "مِيرو — راجل، سعودي، جودة عالية",
+        "repo": "csukuangfj/vits-piper-ar_JO-SA_miro_V2-high",
+        "folder": "",
+        "onnx": "ar_JO-SA_miro_V2-high.onnx",
+        "config": "ar_JO-SA_miro_V2-high.onnx.json",
+        "mb": 60,
+    },
+    "emirati": {
+        "label": "إماراتية — بنت، خليجي، جودة متوسطة",
+        "repo": "vadimbelsky/arabic-emirati-female-piper",
+        "folder": "",
+        "onnx": "arabic-emirati-female-model.onnx",
+        "config": "arabic-emirati-female-model.onnx.json",
+        "mb": 61,
+    },
+    "kareem": {
+        "label": "كَرِيم — راجل، أردني، جودة متوسطة (الافتراضي القديم)",
+        "repo": "rhasspy/piper-voices",
+        "folder": "ar/ar_JO/kareem/medium/",
+        "onnx": f"{PIPER_VOICE}.onnx",
+        "config": f"{PIPER_VOICE}.onnx.json",
+        "mb": 61,
+    },
+}
+
+AUDITION_TEXT = "أنا الصوت الجديد. نبهني بعد عشر دقايق وأنا هقولك كل حاجة."
 
 # "TTS_MS_AR-EG_SALMA_11.0" / "Microsoft Naayf" / ...
 ARABIC_SAPI_HINTS = ("ar-", "arabic", "عربي", "naayf", "hamed", "salma", "hoda", "shakir")
@@ -102,15 +145,33 @@ def piper_model_path(config: Config | None = None) -> Path | None:
 
 
 def install_piper_voice(config: Config | None = None, log=None, out=print) -> Path | None:
-    """Download the offline Arabic voice (~61 MB) into the app's data folder."""
+    """Download the official offline Arabic voice (~61 MB)."""
+    return install_voice("kareem", config=config, log=log, out=out, select=True)
+
+
+def install_voice(
+    name: str,
+    config: Config | None = None,
+    log=None,
+    out=print,
+    select: bool = False,
+) -> Path | None:
+    """Download one Arabic voice from the catalog into the app's data folder."""
+    info = ARABIC_VOICES.get(name)
+    if info is None:
+        out(f"مفيش صوت بالاسم ده. المتاح: {', '.join(ARABIC_VOICES)}")
+        return None
     target_dir = voices_dir()
-    target = target_dir / f"{PIPER_VOICE}.onnx"
+    target = target_dir / str(info["onnx"])
     if target.exists() and target.stat().st_size > 1_000_000:
-        out(f"الصوت المحلي موجود خلاص: {target}")
+        out(f"الصوت موجود خلاص: {target.name}")
+        if select and config is not None:
+            config.set("tts.piper_voice", str(target))
         return target
 
-    for filename, expected in PIPER_FILES:
-        url = PIPER_BASE_URL + filename
+    base = f"https://huggingface.co/{info['repo']}/resolve/main/{info['folder']}"
+    for filename, expected in ((str(info["onnx"]), 1_000_000), (str(info["config"]), 1_000)):
+        url = base + filename
         destination = target_dir / filename
         partial = destination.with_suffix(destination.suffix + ".part")
         out(f"بننزل {filename} ...")
@@ -138,10 +199,72 @@ def install_piper_voice(config: Config | None = None, log=None, out=print) -> Pa
 
     if not target.exists():
         return None
-    out(f"تمام، الصوت المحلي جاهز: {target}")
-    if config is not None:
+    out(f"تمام، الصوت جاهز: {target.name}")
+    if select and config is not None:
         config.set("tts.piper_voice", str(target))
     return target
+
+
+def _synth_with_voice(voice, text: str, length_scale: float = 1.0):
+    """(samples, samplerate) from a loaded piper voice."""
+    import numpy as np
+    from piper import SynthesisConfig
+
+    chunks = list(voice.synthesize(text, syn_config=SynthesisConfig(length_scale=length_scale)))
+    if not chunks:
+        return None, 0
+    audio = np.concatenate([np.asarray(chunk.audio_int16_array) for chunk in chunks])
+    rate = int(getattr(getattr(voice, "config", None), "sample_rate", 22050))
+    return audio.astype(np.float32) / 32768.0, rate
+
+
+def audition_voices(
+    config: Config,
+    log=None,
+    out=print,
+    names=None,
+    text: str = AUDITION_TEXT,
+    speaker: "Speaker | None" = None,
+) -> list[tuple[str, Path]]:
+    """Play the same sentence in every Arabic voice so he can pick by ear.
+
+    Downloads only what is missing, one voice at a time, so he can stop with
+    Ctrl+C after two if he already likes one.
+    """
+    from piper import PiperVoice
+
+    if speaker is None:
+        speaker = Speaker(config, log=log)
+    picked: list[tuple[str, Path]] = []
+    order = names or list(ARABIC_VOICES)
+    out(f"هسمعك {len(order)} أصوات بالجملة دي: «{text}»")
+    for name in order:
+        info = ARABIC_VOICES.get(name)
+        if info is None:
+            continue
+        out(f"\n▶ {name} — {info['label']}  (~{info['mb']} ميجا لو مش متحمل)")
+        path = install_voice(name, config=config, log=log, out=out)
+        if path is None:
+            out("  التنزيل فشل، هنعدي ده.")
+            continue
+        try:
+            voice = PiperVoice.load(str(path))
+            samples, rate = _synth_with_voice(voice, text)
+            if samples is None:
+                out("  مطلعش صوت.")
+                continue
+            speaker._play_audio(samples, rate)
+        except Exception as exc:
+            out(f"  مقدرتش أشغله: {_why(exc)}")
+            continue
+        picked.append((name, path))
+
+    if picked:
+        out("\nتختار واحد منهم بالأمر ده (وغيّر المسار للصوت اللي عجبك):")
+        for name, path in picked:
+            out(f'  python -m abbas --set tts.piper_voice="{path}"')
+        out("  python -m abbas --set tts.engine=piper")
+    return picked
 
 
 def _arabic_sapi_voices() -> list[tuple[str, str]]:
@@ -339,6 +462,11 @@ class Speaker:
 
     def precache(self, phrases=ACK_PHRASES) -> None:
         """Warm the cached phrases, and use the attempt as an edge health check."""
+        if self.engine == "piper":
+            # loading the model takes about a second; do it now, not when he
+            # says the first word
+            threading.Thread(target=self._load_piper, daemon=True).start()
+            return
         if not self.use_cache or self.engine not in {"auto", "edge"}:
             return
 

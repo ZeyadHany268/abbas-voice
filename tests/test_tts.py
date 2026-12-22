@@ -289,6 +289,60 @@ class BackoffTests(unittest.TestCase):
         self.assertEqual(calls["n"], 2)
 
 
+class VoiceCatalogTests(unittest.TestCase):
+    def test_every_voice_has_what_it_needs_to_download(self):
+        for name, info in tts.ARABIC_VOICES.items():
+            for key in ("label", "repo", "onnx", "config", "mb"):
+                self.assertIn(key, info, f"{name} ناقصه {key}")
+            self.assertTrue(str(info["onnx"]).endswith(".onnx"))
+            self.assertTrue(str(info["config"]).endswith(".onnx.json"))
+
+    def test_two_voices_never_share_a_file(self):
+        names = [info["onnx"] for info in tts.ARABIC_VOICES.values()]
+        self.assertEqual(len(names), len(set(names)))
+
+    def test_an_unknown_voice_is_refused_politely(self):
+        said = []
+        with mock.patch.object(tts, "voices_dir", lambda: Path(tempfile.mkdtemp())):
+            self.assertIsNone(tts.install_voice("nope", out=said.append))
+        self.assertTrue(any("المتاح" in line for line in said))
+
+    def test_audition_plays_each_installed_voice_and_offers_the_set_line(self):
+        import numpy as np
+
+        folder = Path(tempfile.mkdtemp())
+        (folder / "ar_JO-SA_dii-high.onnx").write_bytes(b"x" * 1_000_001)
+
+        class FakeVoice:
+            class config:
+                sample_rate = 22050
+
+            @staticmethod
+            def load(path):
+                return FakeVoice()
+
+            def synthesize(self, text, syn_config=None):
+                chunk = types.SimpleNamespace(audio_int16_array=np.zeros(2205, dtype=np.int16))
+                return [chunk]
+
+        fake_piper = types.SimpleNamespace(
+            PiperVoice=FakeVoice, SynthesisConfig=lambda **kwargs: None
+        )
+        spoken = []
+        lines = []
+        sp = speaker("piper")
+        sp._play_audio = lambda samples, rate: spoken.append(rate)
+        with mock.patch.dict(sys.modules, {"piper": fake_piper}), mock.patch.object(
+            tts, "voices_dir", lambda: folder
+        ):
+            picked = tts.audition_voices(
+                sp.config, out=lines.append, names=["dii"], speaker=sp
+            )
+        self.assertEqual([name for name, _ in picked], ["dii"])
+        self.assertEqual(spoken, [22050])
+        self.assertTrue(any("--set tts.piper_voice" in line for line in lines))
+
+
 class VoiceDiscoveryTests(unittest.TestCase):
     def test_describe_voices_shape(self):
         report = describe_voices(Config({}))
