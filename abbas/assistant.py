@@ -130,7 +130,9 @@ class Assistant:
     # -- lifecycle -------------------------------------------------------
     def run(self) -> None:
         if self.log is not None:
-            self.log.info("عباس بدأ يسمع")
+            from . import __version__
+
+            self.log.info("عباس %s بدأ يسمع", __version__)
         try:
             self.speaker.precache()
         except Exception:

@@ -102,12 +102,22 @@ class VadTests(unittest.TestCase):
         self.assertIsNotNone(vad.utterance)
         self.assertGreater(vad.utterance.size, SAMPLE_RATE * 0.05)
 
+    def test_a_beep_cannot_open_a_segment(self):
+        # a winsound beep is 90 ms: three frames. It used to be enough to open
+        # a segment that then closed 600 ms later with nothing in it.
+        vad = EnergyVAD(VadConfig(silence_ms=150, min_speech_seconds=5.0))
+        warmup(vad)
+        for index in range(3):
+            vad.push(noise_frame(0.2, index))
+        states = [vad.push(frame(0.0)) for _ in range(10)]
+        self.assertNotIn("start", states)
+        self.assertIsNone(vad.utterance)
+
     def test_short_blip_is_dropped(self):
         vad = EnergyVAD(VadConfig(silence_ms=150, min_speech_seconds=5.0))
         warmup(vad)
-        vad.push(noise_frame(0.2, 2))
-        vad.push(noise_frame(0.2, 3))
-        vad.push(noise_frame(0.2, 4))
+        for index in range(8):
+            vad.push(noise_frame(0.2, index))
         states = [vad.push(frame(0.0)) for _ in range(10)]
         self.assertIn("end", states)
         self.assertIsNone(vad.utterance)

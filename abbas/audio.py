@@ -32,7 +32,10 @@ class VadConfig:
     frame_ms: int = 30
     min_rms: float = 0.006
     threshold_factor: float = 2.8
-    speech_start_frames: int = 3
+    # six frames (180 ms) of sound before we call it speech: a beep from the
+    # speakers is 90 ms, and three frames of echo used to be enough to open a
+    # segment that then closed 600 ms later with nothing in it
+    speech_start_frames: int = 6
     silence_ms: int = 600
     max_utterance_seconds: float = 15.0
     min_speech_seconds: float = 0.25
