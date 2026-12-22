@@ -187,6 +187,8 @@ setx ABBAS_LLM_KEY "sk-..."
 
 تغيير سرعة الصوت المحلي (أكبر = أبطأ): `--set tts.piper_length_scale=1.15`
 
+لو شبكتك بتقطع websocket بتاع edge (خطأ 1006)، فيه نفس الأصوات المصرية على HTTPS من Azure: شوف [docs/AZURE-VOICE.md](docs/AZURE-VOICE.md).
+
 **ملاحظة عن gTTS:** هو مش متسطب مع المشروع عن قصد، لأنه بيجبر `click` على نسخة أقدم من اللي `huggingface-hub` (اللي بينزل موديلات Whisper) محتاجها. لو عايزه: `pip install gTTS` وبعدها `pip install "click>=8.4.2"`.
 
 ## الخصوصية
