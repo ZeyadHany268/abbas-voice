@@ -61,6 +61,18 @@ class _MicAwareSpeaker:
         else:
             self.speaker.precache(phrases)
 
+    def say_cached(self, text: str) -> bool:
+        method = getattr(self.speaker, "say_cached", None)
+        if not callable(method):
+            return False
+        assistant = self.assistant
+        assistant.speaking = True
+        try:
+            return bool(method(text))
+        finally:
+            assistant.speaking = False
+            assistant.mic.flush()
+
     def stop(self) -> None:
         self.speaker.stop()
 
@@ -195,12 +207,22 @@ class Assistant:
             return
 
         self._say_ack()
-        audio = self.mic.read_utterance(
-            timeout=float(self.config.get("behavior.listen_timeout_seconds", 7) or 7)
-        )
+        timeout = float(self.config.get("behavior.listen_timeout_seconds", 7) or 7)
+        audio = self.mic.read_utterance(timeout=timeout)
         if audio is None:
+            # silence here used to be invisible in the log, which made this
+            # exact failure impossible to diagnose from the user's side
+            if self.log is not None:
+                self.log.info("مفيش أمر بعد النداء (استنيت %.0f ثانية)", timeout)
+            self._beep_missed()
             return
-        self.handle(self.command_stt.transcribe(audio))
+        text = self.command_stt.transcribe(audio)
+        if not text.strip():
+            if self.log is not None:
+                self.log.info("الأمر طلع فاضي (مقطع %.2f ثانية)", len(audio) / 16000)
+            self._beep_missed()
+            return
+        self.handle(text)
 
     def _load_command_model(self) -> None:
         try:
@@ -243,9 +265,30 @@ class Assistant:
 
     # -- little helpers ---------------------------------------------------
     def _say_ack(self) -> None:
-        phrase = str(self.config.get("ui.ack_phrase", "أيوه؟") or "")
-        if phrase:
-            self.brain.say(phrase)
+        """Optional spoken ack, played only when it is already on disk.
+
+        Speaking it live would keep the microphone muted while it is
+        synthesized, and the first words of the command would be lost.
+        """
+        phrase = str(self.config.get("ui.ack_phrase", "") or "").strip()
+        if not phrase:
+            return
+        speaker = getattr(self.brain, "speaker", None)
+        cached = getattr(speaker, "say_cached", None)
+        if callable(cached):
+            cached(phrase)
+
+    def _beep_missed(self) -> None:
+        """Two low beeps mean "I am here but I heard no command"."""
+        if not self.config.get("ui.beep_on_wake", True):
+            return
+        try:
+            import winsound
+
+            winsound.Beep(600, 120)
+            winsound.Beep(600, 120)
+        except Exception:
+            print("\a", end="", flush=True)
 
     def _beep(self) -> None:
         if not self.config.get("ui.beep_on_wake", True):

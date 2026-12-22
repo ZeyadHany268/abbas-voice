@@ -68,7 +68,9 @@ DEFAULTS: dict[str, Any] = {
         "tray": True,
         "hotkey": "ctrl+alt+a",
         "beep_on_wake": True,
-        "ack_phrase": "أيوه؟",
+        # "" = the beep is the only signal, which keeps the mic open for the
+        # command. Set a phrase only if you want him to answer out loud.
+        "ack_phrase": "",
     },
     "behavior": {
         "confirm_destructive": True,

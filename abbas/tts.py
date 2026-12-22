@@ -206,6 +206,19 @@ class Speaker:
                 return
             self._text_only(text)
 
+    def say_cached(self, text: str) -> bool:
+        """Play a phrase only if its audio is already on disk (no synthesis)."""
+        if not self.use_cache:
+            return False
+        path = self._cache_path(text)
+        if not path.exists() or path.stat().st_size == 0:
+            return False
+        try:
+            self._play_file(path)
+            return True
+        except Exception:
+            return False
+
     def precache(self, phrases=ACK_PHRASES) -> None:
         """Warm the cached phrases, and use the attempt as an edge health check."""
         if not self.use_cache or self.engine not in {"auto", "edge"}:

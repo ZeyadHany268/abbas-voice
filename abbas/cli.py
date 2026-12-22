@@ -71,7 +71,9 @@ def setup_logging(config: Config, level: str = "INFO") -> logging.Logger:
 
     console = logging.StreamHandler()
     console.setFormatter(formatter)
-    console.setLevel(logging.WARNING)
+    # DEBUG on the command line means "I want to see it", not "write it to a
+    # file I will not open"
+    console.setLevel(logging.DEBUG if logger.level <= logging.DEBUG else logging.WARNING)
     logger.addHandler(console)
     return logger
 

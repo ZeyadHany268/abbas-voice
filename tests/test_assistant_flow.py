@@ -51,9 +51,14 @@ class FakeTranscriber:
 class FakeSpeaker:
     def __init__(self):
         self.spoken = []
+        self.cached_played = []
 
     def say(self, text, block=True):
         self.spoken.append(text)
+
+    def say_cached(self, text):
+        self.cached_played.append(text)
+        return True
 
     def precache(self, phrases=None):
         return
@@ -79,8 +84,11 @@ def audio(seconds: float = 1.0):
 
 
 class AssistantFlowTests(unittest.TestCase):
-    def build(self, wake_texts, command_texts, utterances):
-        assistant = Assistant(Config({}), dry_run=True, speaker=FakeSpeaker())
+    def build(self, wake_texts, command_texts, utterances, config=None):
+        assistant = Assistant(config or Config({}), dry_run=True, speaker=FakeSpeaker())
+        assistant.beeped = []
+        assistant._beep = lambda: assistant.beeped.append("wake")
+        assistant._beep_missed = lambda: assistant.beeped.append("missed")
         assistant.mic = FakeMic(utterances)
         assistant.wake_stt = FakeTranscriber(wake_texts)
         assistant.command_stt = FakeTranscriber(command_texts)
@@ -96,7 +104,9 @@ class AssistantFlowTests(unittest.TestCase):
         )
         assistant._one_round()
         self.assertEqual([intent.kind for intent in assistant.runner.executed], ["open_site"])
-        self.assertIn("أيوه؟", assistant.speaker.spoken)
+        # by default the beep is the only signal, so nothing mutes the mic
+        self.assertEqual(assistant.speaker.spoken, ["نفذت open_site"])
+        self.assertEqual(assistant.beeped, ["wake"])
 
     def test_name_and_command_in_one_breath(self):
         assistant = self.build(
@@ -140,7 +150,29 @@ class AssistantFlowTests(unittest.TestCase):
         )
         assistant._one_round()
         self.assertEqual(assistant.runner.executed, [])
-        self.assertIn("أيوه؟", assistant.speaker.spoken)
+        # the listen window closed with nothing, so he gets the "missed" beeps
+        self.assertEqual(assistant.beeped, ["wake", "missed"])
+
+    def test_spoken_ack_only_when_it_is_cached(self):
+        assistant = self.build(
+            wake_texts=["عباس"],
+            command_texts=["افتح يوتيوب"],
+            utterances=[audio(), audio()],
+            config=Config({"ui": {"ack_phrase": "أيوه؟"}}),
+        )
+        assistant._one_round()
+        self.assertEqual(assistant.speaker.cached_played, ["أيوه؟"])
+        self.assertEqual([intent.kind for intent in assistant.runner.executed], ["open_site"])
+
+    def test_empty_transcript_is_reported_not_ignored(self):
+        assistant = self.build(
+            wake_texts=["عباس"],
+            command_texts=[""],
+            utterances=[audio(), audio()],
+        )
+        assistant._one_round()
+        self.assertEqual(assistant.runner.executed, [])
+        self.assertEqual(assistant.beeped, ["wake", "missed"])
 
     def test_manual_trigger_skips_the_name(self):
         assistant = self.build(wake_texts=[], command_texts=["الساعه كام"], utterances=[audio()])

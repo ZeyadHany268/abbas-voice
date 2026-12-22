@@ -37,7 +37,7 @@
     "tray": true,
     "hotkey": "ctrl+alt+a",
     "beep_on_wake": true,
-    "ack_phrase": "أيوه؟"
+    "ack_phrase": ""
   },
   "behavior": {
     "confirm_destructive": true,
