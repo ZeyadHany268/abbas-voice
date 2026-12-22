@@ -55,6 +55,9 @@
     "volume_step": 10,
     "timer_sound": true
   },
+  "audio": {
+    "input_device": ""
+  },
   "paths": {
     "screenshot_dir": "",
     "log_dir": ""

@@ -41,6 +41,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--install-voice", action="store_true", help="نزل الصوت العربي المحلي (61 ميجا، مرة واحدة)")
     parser.add_argument("--voice-status", action="store_true", help="اعرض صوت إيه متاح على الجهاز")
     parser.add_argument("--test-voice", action="store_true", help="اختبر كل محركات الصوت ووريني فين المشكلة")
+    parser.add_argument("--mic-check", action="store_true", help="سجل 5 ثواني ووريني مستوى الصوت وWhisper سمع إيه")
     parser.add_argument("--try-voices", action="store_true", help="اسمع كل الأصوات العربية المحلية واحد ورا التاني واختار")
     parser.add_argument("--log-level", default="INFO", help="DEBUG / INFO / WARNING / ERROR")
     return parser
@@ -140,13 +141,18 @@ def main(argv: list[str] | None = None) -> int:
             args.selfcheck, args.text, args.ask, args.say, args.list_devices,
             args.download_models, args.make_icon, args.install_autostart,
             args.remove_autostart, args.install_voice, args.voice_status,
-            args.test_voice, args.try_voices,
+            args.test_voice, args.try_voices, args.mic_check,
         )
         if not any(modes):
             return 0
 
     if args.selfcheck:
         return run_selfcheck(config)
+
+    if args.mic_check:
+        from .audio import mic_check
+
+        return mic_check(config, log=logger)
 
     if args.list_devices:
         from .audio import list_input_devices

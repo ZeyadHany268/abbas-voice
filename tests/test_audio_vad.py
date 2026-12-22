@@ -1,4 +1,5 @@
 import sys
+import types
 import unittest
 from pathlib import Path
 
@@ -6,7 +7,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import numpy as np  # noqa: E402
 
-from abbas.audio import SAMPLE_RATE, EnergyVAD, Microphone, VadConfig  # noqa: E402
+from unittest import mock  # noqa: E402
+
+from abbas.audio import (  # noqa: E402
+    SAMPLE_RATE,
+    EnergyVAD,
+    Microphone,
+    VadConfig,
+    resolve_input_device,
+)
 
 
 def frame(amplitude: float) -> np.ndarray:
@@ -24,6 +33,27 @@ def noise_frame(amplitude: float, seed: int) -> np.ndarray:
     samples = VadConfig().frame_samples
     rng = np.random.default_rng(seed)
     return (rng.standard_normal(samples) * amplitude).astype(np.float32)
+
+
+class InputDeviceTests(unittest.TestCase):
+    def test_an_empty_setting_means_the_windows_default(self):
+        self.assertIsNone(resolve_input_device(""))
+        self.assertIsNone(resolve_input_device(None))
+
+    def test_a_number_picks_that_device(self):
+        self.assertEqual(resolve_input_device("3"), 3)
+
+    def test_part_of_a_name_picks_the_first_match(self):
+        fake = types.SimpleNamespace(
+            query_devices=lambda: [
+                {"name": "Speakers", "max_input_channels": 0},
+                {"name": "Headset Microphone", "max_input_channels": 1},
+                {"name": "USB Microphone", "max_input_channels": 1},
+            ]
+        )
+        with mock.patch.dict(sys.modules, {"sounddevice": fake}):
+            self.assertEqual(resolve_input_device("headset"), 1)
+            self.assertIsNone(resolve_input_device("nothing like this"))
 
 
 class RoomMemoryTests(unittest.TestCase):

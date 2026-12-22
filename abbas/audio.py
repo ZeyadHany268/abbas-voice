@@ -14,7 +14,15 @@ from dataclasses import dataclass
 
 import numpy as np
 
-__all__ = ["SAMPLE_RATE", "VadConfig", "EnergyVAD", "Microphone", "list_input_devices"]
+__all__ = [
+    "SAMPLE_RATE",
+    "VadConfig",
+    "EnergyVAD",
+    "Microphone",
+    "list_input_devices",
+    "resolve_input_device",
+    "mic_check",
+]
 
 SAMPLE_RATE = 16000
 
@@ -214,6 +222,79 @@ class Microphone:
                 self.vad.utterance = None
                 if audio is not None:
                     return audio
+
+
+def resolve_input_device(value) -> int | None:
+    """A device index from a config value: "", "3" or part of a name."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if text.isdigit():
+        return int(text)
+    try:
+        import sounddevice as sd
+
+        for index, device in enumerate(sd.query_devices()):
+            if device.get("max_input_channels", 0) <= 0:
+                continue
+            if text.lower() in str(device.get("name", "")).lower():
+                return index
+    except Exception:
+        return None
+    return None
+
+
+def mic_check(config, seconds: float = 5.0, out=print, log=None) -> int:
+    """Record once, show the level, and say what Whisper heard.
+
+    This is the one check that separates "the microphone is wrong" from
+    "Whisper heard nothing" from "the detector closed too early".
+    """
+    import sounddevice as sd
+
+    device = resolve_input_device(config.get("audio.input_device"))
+    try:
+        info = sd.query_devices(device, kind="input") if device is not None else sd.query_devices(kind="input")
+    except Exception as exc:
+        out(f"مش قادر أقرأ إعدادات المايك: {exc}")
+        return 1
+    out(f"المايك: {info.get('name', '?')}")
+    out(f"اتكلم دلوقتي بالجملة اللي بتقولها عادةً... ({seconds:.0f} ثواني)")
+    try:
+        audio = sd.rec(
+            int(seconds * SAMPLE_RATE),
+            samplerate=SAMPLE_RATE,
+            channels=1,
+            dtype="float32",
+            device=device,
+        )
+        sd.wait()
+    except Exception as exc:
+        out(f"التسجيل فشل: {exc}")
+        return 1
+
+    samples = audio[:, 0] if getattr(audio, "ndim", 1) > 1 else audio
+    peak = float(np.abs(samples).max())
+    rms = float(np.sqrt(np.mean(np.square(samples, dtype=np.float64))))
+    out(f"أعلى مستوى: {peak:.4f}   متوسط: {rms:.4f}")
+    if peak < 0.01:
+        out("المايك شبه ساكت: يا إما الجهاز ده مش مايك، يا إما مكتوم من ويندوز. جرّب --list-devices وحدد واحد بـ --set audio.input_device=N")
+
+    from .stt import Transcriber
+
+    model = str(config.get("stt.model", "small") or "small")
+    transcriber = Transcriber(
+        model_size=model,
+        compute_type=str(config.get("stt.compute_type", "int8") or "int8"),
+        language=str(config.get("stt.language", "ar") or "ar"),
+        beam_size=int(config.get("stt.beam_size", 5) or 5),
+        log=log,
+    )
+    heard = transcriber.transcribe(samples)
+    out(f"whisper {model} سمع: {heard!r}")
+    if not heard.strip():
+        out("يعني المايك شغال لكن Whisper مطلعش كلام من التسجيل ده.")
+    return 0
 
 
 def list_input_devices() -> list[str]:

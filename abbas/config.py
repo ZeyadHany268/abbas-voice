@@ -88,6 +88,11 @@ DEFAULTS: dict[str, Any] = {
         "volume_step": 10,
         "timer_sound": True,
     },
+    "audio": {
+        # "" = whatever Windows calls the default microphone. A number picks a
+        # device by its index in --list-devices, or part of its name.
+        "input_device": "",
+    },
     "paths": {
         "screenshot_dir": "",
         "log_dir": "",

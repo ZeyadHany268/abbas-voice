@@ -91,7 +91,9 @@ class Assistant:
             max_utterance_seconds=float(config.get("behavior.max_utterance_seconds", 15) or 15),
             min_speech_seconds=float(config.get("behavior.min_speech_ms", 250) or 250) / 1000.0,
         )
-        self.mic = Microphone(vad, log=log)
+        from .audio import resolve_input_device
+
+        self.mic = Microphone(vad, log=log, device=resolve_input_device(config.get("audio.input_device")))
         self.matcher = WakeMatcher(config)
         self.speaker = speaker if speaker is not None else Speaker(config, log=log)
         self.runner = ActionRunner(config, speaker=None, log=log, dry_run=dry_run)
